@@ -37,6 +37,7 @@ var rootCmd = &cli.Command{
 		return config.NewContext(ctx, cfg), nil
 	},
 	Commands: []*cli.Command{
+		loginCmd,
 		probeCmd,
 	},
 }
