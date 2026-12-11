@@ -80,7 +80,10 @@ func (o *entryOptions) customerChoices(ctx context.Context, cmd *cli.Command) (*
 		}
 		stop()
 		if errors.Is(result.err, workforce.ErrSignInRequired) {
-			form, err := signInAndOpenEntryForm(ctx, cmd, o.browser)
+			if err := signInForTimeEntries(ctx, cmd, o.browser); err != nil {
+				return nil, err
+			}
+			form, err := o.browser.OpenTimeEntry(ctx)
 			if err != nil {
 				return nil, err
 			}

@@ -106,12 +106,12 @@ func saveWorkforceEntry(ctx context.Context, cmd *cli.Command) error {
 
 	duration, day := formatEntryMinutes(values.Minutes), values.Date.Format(time.DateOnly)
 	if !cmd.Bool("yes") {
-		question := fmt.Sprintf("Save %s for %s in Workforce", duration, day)
-		choice, err := cliutil.PromptForChoice(ctx, question, []string{"Cancel", "Save"}, 0)
+		question := fmt.Sprintf("Save %s for %s in Workforce?", duration, day)
+		confirmed, err := cliutil.PromptForConfirmation(ctx, question)
 		if err != nil {
 			return err
 		}
-		if choice == 0 {
+		if !confirmed {
 			fmt.Fprintln(cmd.Writer, "Time entry canceled.")
 			return nil
 		}
@@ -125,18 +125,4 @@ func saveWorkforceEntry(ctx context.Context, cmd *cli.Command) error {
 	}
 	fmt.Fprintf(cmd.Writer, "Saved %s for %s in Workforce.\n", duration, day)
 	return nil
-}
-
-func signInAndOpenEntryForm(ctx context.Context, cmd *cli.Command, browser workforce.Browser) (*workforce.EntryForm, error) {
-	fmt.Fprintln(cmd.Writer, "Sign in to Workforce to continue.")
-	options := workforce.SignInOptions{
-		ReadCode: func() (string, error) {
-			return cliutil.PromptForHiddenInput(ctx, "Intuit verification code", validateVerificationCode)
-		},
-	}
-	ask := func(key string) (string, error) { return promptForCredential(ctx, key) }
-	if err := runWorkforceLogin(ctx, browser, options, ask, false); err != nil {
-		return nil, err
-	}
-	return browser.OpenTimeEntry(ctx)
 }

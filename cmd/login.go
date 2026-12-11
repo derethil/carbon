@@ -98,6 +98,17 @@ func runWorkforceLogin(ctx context.Context, browser workforce.Browser, options w
 	return nil
 }
 
+func signInForTimeEntries(ctx context.Context, cmd *cli.Command, browser workforce.Browser) error {
+	fmt.Fprintln(cmd.Writer, "Sign in to Workforce to continue.")
+	options := workforce.SignInOptions{
+		ReadCode: func() (string, error) {
+			return cliutil.PromptForHiddenInput(ctx, "Intuit verification code", validateVerificationCode)
+		},
+	}
+	ask := func(key string) (string, error) { return promptForCredential(ctx, key) }
+	return runWorkforceLogin(ctx, browser, options, ask, false)
+}
+
 func promptForCredential(ctx context.Context, key string) (string, error) {
 	switch key {
 	case credentials.WorkforceEmail:
