@@ -1,0 +1,23 @@
+package config
+
+import (
+	"path/filepath"
+
+	"github.com/derethil/carbon/internal/config/section"
+)
+
+type Config struct {
+	Entry     section.EntryConfig     `key:"entry" category:"ENTRY DEFAULTS"`
+	Workforce section.WorkforceConfig `key:"workforce" category:"WORKFORCE OPTIONS"`
+}
+
+var defaultConfig = Config{
+	Entry: section.EntryConfig{
+		Service: "Direct Labor",
+	},
+	Workforce: section.WorkforceConfig{
+		Browser:            "chromium",
+		Profile:            filepath.Join(StateDir, "chromium"),
+		VerificationMethod: "text",
+	},
+}
