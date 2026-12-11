@@ -1,13 +1,44 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/derethil/carbon/internal/cliutil"
+	"github.com/urfave/cli/v3"
 )
+
+func readEntryValue[T any](ctx context.Context, cmd *cli.Command, flag, question, preset string, parse func(string) (T, error)) (T, error) {
+	if cmd.IsSet(flag) {
+		value, err := parse(strings.TrimSpace(cmd.String(flag)))
+		if err != nil {
+			return value, fmt.Errorf("--%s: %w", flag, err)
+		}
+		return value, nil
+	}
+
+	input, err := cliutil.PromptForValue(ctx, question, preset, func(value string) error {
+		_, err := parse(value)
+		return err
+	})
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	return parse(input)
+}
+
+func parseEntryNote(input string) (string, error) {
+	if input == "" {
+		return "", errors.New("enter a note")
+	}
+	return input, nil
+}
 
 func parseEntryDate(input string) (time.Time, error) {
 	date, err := time.ParseInLocation(time.DateOnly, input, time.Local)

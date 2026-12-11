@@ -45,3 +45,22 @@ func TestEntryDefaultIndex(t *testing.T) {
 		t.Errorf("unavailable explicit default selected %d with only one choice", got)
 	}
 }
+
+func TestEntryChoiceFromFlag(t *testing.T) {
+	choices := []workforce.CachedChoice{
+		{Label: "Project (Customer A)", Value: "Project"},
+		{Label: "Project (Customer B)", Value: "Project"},
+	}
+	choice, err := entryChoiceFromFlag("customer", " Project (Customer B) ", choices)
+	if err != nil || choice != choices[1] {
+		t.Fatalf("got %+v, %v; want %+v", choice, err, choices[1])
+	}
+	for _, value := range []string{"Project", "unknown"} {
+		if _, err := entryChoiceFromFlag("customer", value, choices); err == nil {
+			t.Errorf("accepted %q as a customer", value)
+		}
+	}
+	if _, err := entryChoiceFromFlag("customer", " ", choices[:1]); err == nil {
+		t.Fatal("accepted a blank flag as the only customer")
+	}
+}

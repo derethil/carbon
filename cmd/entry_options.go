@@ -152,7 +152,7 @@ func (o *entryOptions) servicesFor(ctx context.Context, cmd *cli.Command, custom
 
 func (o *entryOptions) chooseCustomer(ctx context.Context, cmd *cli.Command, preset string) (workforce.CachedChoice, string, error) {
 	employer := o.cache.LastEmployer()
-	if cached := o.cache.Customers(employer); !cached.Stale(time.Now()) {
+	if cached := o.cache.Customers(employer); !cmd.IsSet("customer") && !cached.Stale(time.Now()) {
 		choice, refresh, err := chooseEntryOption(ctx, cmd, "Customer", cached.Choices, preset, true)
 		if err != nil || !refresh {
 			return choice, employer, err
@@ -162,12 +162,17 @@ func (o *entryOptions) chooseCustomer(ctx context.Context, cmd *cli.Command, pre
 	if err != nil {
 		return workforce.CachedChoice{}, "", err
 	}
-	choice, _, err := chooseEntryOption(ctx, cmd, "Customer", liveOptions(live.customers), preset, false)
+	choices := liveOptions(live.customers)
+	if cmd.IsSet("customer") {
+		choice, err := entryChoiceFromFlag("customer", cmd.String("customer"), choices)
+		return choice, live.employer, err
+	}
+	choice, _, err := chooseEntryOption(ctx, cmd, "Customer", choices, preset, false)
 	return choice, live.employer, err
 }
 
 func (o *entryOptions) chooseService(ctx context.Context, cmd *cli.Command, customer workforce.CachedChoice, employer string, defaults section.EntryConfig) (workforce.CachedChoice, entryServiceOptions, error) {
-	if cached := o.cache.Services(employer, customer); !cached.Stale(time.Now()) {
+	if cached := o.cache.Services(employer, customer); !cmd.IsSet("service") && !cached.Stale(time.Now()) {
 		choice, refresh, err := chooseEntryOption(ctx, cmd, "Service", cached.Choices, defaults.Service, true)
 		if err != nil || !refresh {
 			return choice, entryServiceOptions{}, err
@@ -178,7 +183,12 @@ func (o *entryOptions) chooseService(ctx context.Context, cmd *cli.Command, cust
 	if err != nil {
 		return workforce.CachedChoice{}, entryServiceOptions{}, err
 	}
-	choice, _, err := chooseEntryOption(ctx, cmd, "Service", liveOptions(live.choices), defaults.Service, false)
+	choices := liveOptions(live.choices)
+	if cmd.IsSet("service") {
+		choice, err := entryChoiceFromFlag("service", cmd.String("service"), choices)
+		return choice, live, err
+	}
+	choice, _, err := chooseEntryOption(ctx, cmd, "Service", choices, defaults.Service, false)
 	return choice, live, err
 }
 
@@ -215,6 +225,18 @@ func chooseEntryOption(ctx context.Context, cmd *cli.Command, label string, choi
 		i--
 	}
 	return choices[i], false, nil
+}
+
+func entryChoiceFromFlag(flag, value string, choices []workforce.CachedChoice) (workforce.CachedChoice, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return workforce.CachedChoice{}, fmt.Errorf("--%s: enter a value", flag)
+	}
+	index := entryDefaultIndex(choices, value)
+	if index < 0 {
+		return workforce.CachedChoice{}, fmt.Errorf("--%s: %q is unavailable or ambiguous in Workforce", flag, value)
+	}
+	return choices[index], nil
 }
 
 func entryDefaultIndex(choices []workforce.CachedChoice, preset string) int {

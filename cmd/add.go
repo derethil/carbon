@@ -15,6 +15,13 @@ import (
 var addCmd = &cli.Command{
 	Name:  "add",
 	Usage: "Fill a single Workforce time entry without saving it",
+	Flags: []cli.Flag{
+		&cli.StringFlag{Name: "date", Aliases: []string{"d"}, Usage: "Work date (YYYY-MM-DD)"},
+		&cli.StringFlag{Name: "hours", Aliases: []string{"H"}, Usage: "Duration in hours or H:MM"},
+		&cli.StringFlag{Name: "customer", Aliases: []string{"C"}, Usage: "Workforce customer name"},
+		&cli.StringFlag{Name: "service", Aliases: []string{"s"}, Usage: "Workforce service name"},
+		&cli.StringFlag{Name: "note", Aliases: []string{"n"}, Usage: "Notes for the time entry"},
+	},
 	Action: func(ctx context.Context, cmd *cli.Command) error {
 		values, err := fillWorkforceEntry(ctx, cmd)
 		if cliutil.IsUserAbort(err) {
@@ -50,26 +57,12 @@ func fillWorkforceEntry(ctx context.Context, cmd *cli.Command) (workforce.EntryV
 	options := startEntryOptions(ctx, workforce.FromConfig(cfg), cache)
 	defer options.Close()
 
-	dateText, err := cliutil.PromptForValue(ctx, "Work date (YYYY-MM-DD)", time.Now().Format(time.DateOnly), func(value string) error {
-		_, err := parseEntryDate(value)
-		return err
-	})
-	if err != nil {
-		return workforce.EntryValues{}, err
-	}
-	date, err := parseEntryDate(dateText)
+	date, err := readEntryValue(ctx, cmd, "date", "Work date (YYYY-MM-DD)", time.Now().Format(time.DateOnly), parseEntryDate)
 	if err != nil {
 		return workforce.EntryValues{}, err
 	}
 
-	hoursText, err := cliutil.PromptForValue(ctx, "Hours (8, 7.5, or 7:30)", cfg.Entry.Hours, func(value string) error {
-		_, err := parseEntryMinutes(value)
-		return err
-	})
-	if err != nil {
-		return workforce.EntryValues{}, err
-	}
-	minutes, err := parseEntryMinutes(hoursText)
+	minutes, err := readEntryValue(ctx, cmd, "hours", "Hours (8, 7.5, or 7:30)", cfg.Entry.Hours, parseEntryMinutes)
 	if err != nil {
 		return workforce.EntryValues{}, err
 	}
@@ -83,7 +76,7 @@ func fillWorkforceEntry(ctx context.Context, cmd *cli.Command) (workforce.EntryV
 		return workforce.EntryValues{}, err
 	}
 
-	notes, err := cliutil.PromptForInput(ctx, "Notes")
+	notes, err := readEntryValue(ctx, cmd, "note", "Notes", "", parseEntryNote)
 	if err != nil {
 		return workforce.EntryValues{}, err
 	}
