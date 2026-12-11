@@ -13,6 +13,7 @@ type Config struct {
 
 var defaultConfig = Config{
 	Entry: section.EntryConfig{
+		Hours:   "8",
 		Service: "Direct Labor",
 	},
 	Workforce: section.WorkforceConfig{
