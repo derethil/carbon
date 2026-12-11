@@ -3,67 +3,121 @@ package cliutil
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"strings"
 
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/term"
-	"github.com/manifoldco/promptui"
-	"github.com/muesli/cancelreader"
 )
 
+var errPromptCanceled = errors.New("prompt canceled")
+
+type Validator func(string) error
+
 func PromptForInput(ctx context.Context, question string) (string, error) {
-	value, err := promptForInput(ctx, question, 0, func(value string) error {
-		if strings.TrimSpace(value) == "" {
+	return PromptForValue(ctx, question, "", nil)
+}
+
+func PromptForValue(ctx context.Context, question, preset string, validate Validator) (string, error) {
+	value, err := promptForInput(ctx, question, preset, false, func(value string) error {
+		value = strings.TrimSpace(value)
+		if value == "" {
 			return errors.New("enter a value")
+		}
+		if validate != nil {
+			return validate(value)
 		}
 		return nil
 	})
 	return strings.TrimSpace(value), err
 }
 
-func PromptForHiddenInput(ctx context.Context, question string, validate promptui.ValidateFunc) (string, error) {
-	return promptForInput(ctx, question, '*', validate)
+func PromptForHiddenInput(ctx context.Context, question string, validate Validator) (string, error) {
+	return promptForInput(ctx, question, "", true, validate)
 }
 
-func promptForInput(ctx context.Context, question string, mask rune, validate promptui.ValidateFunc) (string, error) {
-	if err := ctx.Err(); err != nil {
+func promptForInput(ctx context.Context, question, preset string, hidden bool, validate Validator) (string, error) {
+	input := textinput.New()
+	input.Prompt = ""
+	input.SetValue(preset)
+	input.CursorEnd()
+	if hidden {
+		input.EchoMode = textinput.EchoPassword
+	}
+
+	prompt := &textPrompt{question: question, input: input, validate: validate}
+	if err := runPrompt(ctx, prompt); err != nil {
 		return "", err
 	}
-	if !term.IsTerminal(os.Stdin.Fd()) {
-		return "", errors.New("cannot request user input without an interactive terminal")
+	if !prompt.accepted {
+		return "", errPromptCanceled
 	}
-	input, err := cancelreader.NewReader(os.Stdin)
-	if err != nil {
-		return "", fmt.Errorf("open terminal input: %w", err)
-	}
-	defer input.Close()
+	return prompt.input.Value(), nil
+}
 
-	canceled := make(chan struct{})
-	stop := context.AfterFunc(ctx, func() {
-		input.Cancel()
-		close(canceled)
-	})
-	defer func() {
-		if !stop() {
-			<-canceled
+type textPrompt struct {
+	question string
+	input    textinput.Model
+	validate Validator
+	problem  error
+	accepted bool
+}
+
+func (m *textPrompt) Init() tea.Cmd {
+	return m.input.Focus()
+}
+
+func (m *textPrompt) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.input.SetWidth(max(12, min(70, msg.Width-len(m.question)-2)))
+	case tea.KeyPressMsg:
+		switch msg.String() {
+		case "ctrl+c", "ctrl+d", "esc":
+			return m, tea.Quit
+		case "enter":
+			if m.validate != nil {
+				m.problem = m.validate(m.input.Value())
+				if m.problem != nil {
+					return m, nil
+				}
+			}
+			m.accepted = true
+			return m, tea.Quit
 		}
-	}()
+	}
+	var cmd tea.Cmd
+	m.input, cmd = m.input.Update(msg)
+	return m, cmd
+}
 
-	prompt := promptui.Prompt{
-		Label:       question,
-		Mask:        mask,
-		HideEntered: true,
-		Validate:    validate,
-		Stdin:       input,
+func (m *textPrompt) View() tea.View {
+	label := m.question + ": "
+	if m.accepted {
+		return tea.NewView(label + "\n")
 	}
-	value, err := prompt.Run()
+	view := label + m.input.View()
+	if m.problem != nil {
+		view += "\n" + m.problem.Error()
+	}
+	return tea.NewView(view)
+}
+
+func runPrompt(ctx context.Context, model tea.Model) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !term.IsTerminal(os.Stdin.Fd()) {
+		return errors.New("cannot request user input without an interactive terminal")
+	}
+	_, err := tea.NewProgram(model, tea.WithContext(ctx), tea.WithInput(os.Stdin), tea.WithOutput(os.Stdout)).Run()
 	if ctx.Err() != nil {
-		return "", ctx.Err()
+		return ctx.Err()
 	}
-	return value, err
+	return err
 }
 
 func IsUserAbort(err error) bool {
-	return errors.Is(err, promptui.ErrInterrupt) || errors.Is(err, promptui.ErrAbort)
+	return errors.Is(err, errPromptCanceled)
 }
