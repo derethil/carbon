@@ -14,8 +14,6 @@ import (
 	"github.com/chromedp/chromedp/kb"
 )
 
-var ErrSignInRequired = errors.New("Workforce sign-in is required")
-
 const (
 	addTimeButton     = `button[id^="ids-ts-dropdown-button-anchor"]:not(:disabled)`
 	singleEntryOption = `//*[@role="option" and normalize-space(.)="Single time entry"]`
@@ -33,31 +31,22 @@ type EntryForm struct {
 }
 
 func (b Browser) OpenTimeEntry(ctx context.Context) (*EntryForm, error) {
-	tab, closeTab, err := b.open(ctx, false)
+	page, err := b.OpenTimeEntries(ctx)
 	if err != nil {
 		return nil, err
 	}
-	stage, err := openTimePage(tab, 30*time.Second)
-	if err != nil {
-		closeTab()
-		return nil, fmt.Errorf("open Workforce Time entries: %w", err)
-	}
-	if stage != signInComplete {
-		closeTab()
-		return nil, ErrSignInRequired
-	}
 
-	load, cancel := context.WithTimeout(tab, 30*time.Second)
+	load, cancel := context.WithTimeout(page.tab, 30*time.Second)
 	defer cancel()
 	if err := chromedp.Do(load,
 		chromedp.Click(chromedp.CSS(addTimeButton)),
 		chromedp.Click(chromedp.Search(singleEntryOption)),
 		chromedp.WaitVisible(chromedp.CSS(notesField)),
 	); err != nil {
-		closeTab()
+		page.Close()
 		return nil, fmt.Errorf("open Workforce's Single time entry form: %w", err)
 	}
-	return &EntryForm{tab: tab, closeTab: closeTab}, nil
+	return &EntryForm{tab: page.tab, closeTab: page.closeTab}, nil
 }
 
 func (f *EntryForm) Close() {
