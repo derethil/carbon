@@ -1,0 +1,6 @@
+/carbon
+*.test
+/result*
+/.devenv*
+/.direnv/
+/.envrc.local
