@@ -79,6 +79,7 @@ func saveWorkforceEntry(ctx context.Context, cmd *cli.Command) error {
 	if err != nil {
 		return err
 	}
+	cache.RecordLastCustomer(options.live.employer, draft.customer, time.Now())
 	fmt.Fprintf(cmd.Writer, "Saved %s for %s in Workforce.\n", formatEntryMinutes(values.Minutes), values.Date.Format(time.DateOnly))
 	return nil
 }

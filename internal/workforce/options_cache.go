@@ -25,8 +25,14 @@ type optionCacheData struct {
 }
 
 type employerOptions struct {
-	Customers OptionList            `json:"customers"`
-	Services  map[string]OptionList `json:"services,omitempty"`
+	Customers    OptionList            `json:"customers"`
+	Services     map[string]OptionList `json:"services,omitempty"`
+	LastCustomer *savedCustomer        `json:"last_customer,omitempty"`
+}
+
+type savedCustomer struct {
+	Choice CachedChoice `json:"choice"`
+	Saved  time.Time    `json:"saved"`
 }
 
 type OptionList struct {
@@ -75,6 +81,19 @@ func (c *OptionCache) Services(employer string, customer CachedChoice) OptionLis
 	return c.data.Options[employer].Services[customer.cacheKey()]
 }
 
+func (c *OptionCache) LastCustomer(employer string) CachedChoice {
+	if last := c.data.Options[employer].LastCustomer; last != nil {
+		return last.Choice
+	}
+	return CachedChoice{}
+}
+
+func (c *OptionCache) RecordLastCustomer(employer string, customer CachedChoice, now time.Time) {
+	options := c.data.Options[employer]
+	options.LastCustomer = &savedCustomer{Choice: customer, Saved: now}
+	c.data.Options[employer] = options
+}
+
 func (c *OptionCache) RecordCustomers(employer string, choices []EntryChoice, now time.Time) {
 	c.data.Employer = employer
 	options := c.data.Options[employer]
@@ -97,11 +116,11 @@ func (c *OptionCache) Save() error {
 		return err
 	}
 	// Another invocation may have refreshed a different list while this one
-	// was accepting terminal input. Keep the newest result for each list.
+	// was accepting terminal input. Keep the newest lists and saved customers.
 	if data, err := os.ReadFile(c.path); err == nil {
 		var previous optionCacheData
 		if json.Unmarshal(data, &previous) == nil {
-			c.keepNewerLists(previous.Options)
+			c.keepNewerOptions(previous.Options)
 		}
 	}
 	file, err := os.CreateTemp(dir, ".workforce-options-*.json")
@@ -117,7 +136,7 @@ func (c *OptionCache) Save() error {
 	return os.Rename(file.Name(), c.path)
 }
 
-func (c *OptionCache) keepNewerLists(previous map[string]employerOptions) {
+func (c *OptionCache) keepNewerOptions(previous map[string]employerOptions) {
 	for employer, prior := range previous {
 		current, ok := c.data.Options[employer]
 		if !ok {
@@ -126,6 +145,9 @@ func (c *OptionCache) keepNewerLists(previous map[string]employerOptions) {
 		}
 		if prior.Customers.Refreshed.After(current.Customers.Refreshed) {
 			current.Customers = prior.Customers
+		}
+		if last := prior.LastCustomer; last != nil && (current.LastCustomer == nil || last.Saved.After(current.LastCustomer.Saved)) {
+			current.LastCustomer = last
 		}
 		if current.Services == nil {
 			current.Services = make(map[string]OptionList, len(prior.Services))

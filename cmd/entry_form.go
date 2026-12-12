@@ -87,6 +87,7 @@ var refreshEntryChoice = workforce.CachedChoice{Label: "Refresh options from Wor
 
 func entryChoiceFields(cmd *cli.Command, options *entryOptions, defaults section.EntryConfig, draft *entryDraft, navigation *entryNavigation) (huh.Field, huh.Field, error) {
 	employer := options.live.employer
+	lastCustomer := options.cache.LastCustomer(employer)
 	var customer, service workforce.CachedChoice
 	customerField := huh.NewSelect[workforce.CachedChoice]().Title("Customer").Height(9)
 	serviceField := huh.NewSelect[workforce.CachedChoice]().Title("Service").Height(9)
@@ -95,7 +96,7 @@ func entryChoiceFields(cmd *cli.Command, options *entryOptions, defaults section
 	var serviceChoices []workforce.CachedChoice
 	servicesCached := false
 	showServices := func() {
-		setEntryChoices(serviceField, &service, serviceChoices, defaults.Service, servicesCached)
+		setEntryChoices(serviceField, &service, serviceChoices, defaults.Service, workforce.CachedChoice{}, servicesCached)
 	}
 	useCustomer := func(choice workforce.CachedChoice, choices []workforce.CachedChoice, cached bool) error {
 		if serviceFlag {
@@ -131,7 +132,7 @@ func entryChoiceFields(cmd *cli.Command, options *entryOptions, defaults section
 	customersCached := !cmd.IsSet("customer") && !customerList.Stale(time.Now())
 	customerChoices := customerList.Choices
 	showCustomers := func() {
-		setEntryChoices(customerField, &customer, customerChoices, defaults.Customer, customersCached)
+		setEntryChoices(customerField, &customer, customerChoices, defaults.Customer, lastCustomer, customersCached)
 	}
 	loadCustomers := func(refresh bool) error {
 		return navigation.load(func(ctx context.Context) ([]workforce.EntryChoice, error) {
@@ -212,9 +213,14 @@ func entryChoiceFields(cmd *cli.Command, options *entryOptions, defaults section
 	return customerPrompt, servicePrompt, nil
 }
 
-func setEntryChoices(field *huh.Select[workforce.CachedChoice], value *workforce.CachedChoice, choices []workforce.CachedChoice, preset string, cached bool) {
+func setEntryChoices(field *huh.Select[workforce.CachedChoice], value *workforce.CachedChoice, choices []workforce.CachedChoice, preset string, lastChoice workforce.CachedChoice, cached bool) {
 	var options []huh.Option[workforce.CachedChoice]
 	index := entryDefaultIndex(choices, preset)
+	if preset == "" && lastChoice.Value != "" {
+		if lastIndex := slices.Index(choices, lastChoice); lastIndex >= 0 {
+			index = lastIndex
+		}
+	}
 	var selected workforce.CachedChoice
 	if index < 0 {
 		options = append(options, huh.NewOption("Choose an option", selected))

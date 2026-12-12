@@ -44,6 +44,41 @@ func TestOptionCacheScopesChoicesAndDropsDOMIDs(t *testing.T) {
 	}
 }
 
+func TestOptionCacheKeepsLatestSavedCustomer(t *testing.T) {
+	dir := t.TempDir()
+	profile := filepath.Join(dir, "chromium")
+	current, err := ReadOptionCache(dir, profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	older, err := ReadOptionCache(dir, profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := CachedChoice{Label: "Customer (Project A)", Value: "Customer"}
+	second := CachedChoice{Label: "Customer (Project B)", Value: "Customer"}
+	now := time.Now()
+	older.RecordLastCustomer("employer-a", first, now.Add(-time.Minute))
+	current.RecordLastCustomer("employer-a", second, now)
+	if err := current.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := older.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := ReadOptionCache(dir, profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reopened.LastCustomer("employer-a"); got != second {
+		t.Fatalf("last customer = %+v, want %+v", got, second)
+	}
+	if got := reopened.LastCustomer("employer-b"); got != (CachedChoice{}) {
+		t.Fatalf("a different employer inherited the last customer: %+v", got)
+	}
+}
+
 func TestOptionListStaleness(t *testing.T) {
 	now := time.Now()
 	options := OptionList{Refreshed: now, Choices: []CachedChoice{{Value: "Direct Labor"}}}
