@@ -37,19 +37,6 @@ func PromptForHiddenInput(ctx context.Context, question string, validate Validat
 	return promptForInput(ctx, question, "", true, validate)
 }
 
-func PromptForConfirmation(ctx context.Context, question string) (bool, error) {
-	answer, err := promptForInput(ctx, question+" [y/N]", "", false, func(value string) error {
-		switch strings.ToLower(strings.TrimSpace(value)) {
-		case "", "y", "yes", "n", "no":
-			return nil
-		default:
-			return errors.New("enter yes or no")
-		}
-	})
-	answer = strings.ToLower(strings.TrimSpace(answer))
-	return answer == "y" || answer == "yes", err
-}
-
 func promptForInput(ctx context.Context, question, preset string, hidden bool, validate Validator) (string, error) {
 	input := textinput.New()
 	input.Prompt = ""
@@ -124,7 +111,11 @@ func runPrompt(ctx context.Context, model tea.Model) error {
 	if !term.IsTerminal(os.Stdin.Fd()) {
 		return errors.New("cannot request user input without an interactive terminal")
 	}
-	_, err := tea.NewProgram(model, tea.WithContext(ctx), tea.WithInput(os.Stdin), tea.WithOutput(os.Stdout)).Run()
+	output := os.Stdout
+	if !term.IsTerminal(output.Fd()) {
+		output = os.Stderr
+	}
+	_, err := tea.NewProgram(model, tea.WithContext(ctx), tea.WithInput(os.Stdin), tea.WithOutput(output)).Run()
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
