@@ -96,6 +96,7 @@ func reviewTimesheet(ctx context.Context, cmd *cli.Command, now time.Time) error
 
 	friday := reviewFriday(now, sheet.Dates)
 	if !friday.IsZero() {
+		fmt.Fprintln(cmd.Writer)
 		minutes, confirmed, err := readFridayHours(ctx, friday, cfg.Entry.Hours)
 		if err != nil {
 			return err
@@ -118,6 +119,7 @@ func reviewTimesheet(ctx context.Context, cmd *cli.Command, now time.Time) error
 		}
 	}
 
+	fmt.Fprintln(cmd.Writer)
 	confirmed, err := confirmCostpointAction(ctx, "Sign Costpoint timesheet ending "+sheet.Ending.Format(time.DateOnly)+"?",
 		"Signing submits the displayed Costpoint timesheet for approval.", "Sign")
 	if err != nil || !confirmed {
@@ -133,7 +135,8 @@ func reviewTimesheet(ctx context.Context, cmd *cli.Command, now time.Time) error
 		return err
 	}
 	if signed {
-		fmt.Fprintf(cmd.Writer, "Signed Costpoint timesheet ending %s.\n", sheet.Ending.Format(time.DateOnly))
+		_, err := fmt.Fprintf(cmd.Writer, "\nSigned: Yes (period ending %s)\n", sheet.Ending.Format(time.DateOnly))
+		return err
 	}
 	return nil
 }
@@ -176,12 +179,13 @@ func confirmCostpointAction(ctx context.Context, title, description, affirmative
 }
 
 func printCostpointHours(out io.Writer, sheet costpoint.Timesheet) error {
-	if _, err := fmt.Fprintf(out, "Costpoint (%s)\n", sheet.Status); err != nil {
+	if _, err := fmt.Fprint(out, "\nCostpoint\n"); err != nil {
 		return err
 	}
 	if len(sheet.Lines) == 0 {
-		_, err := fmt.Fprintln(out, "  No Costpoint charge lines.")
-		return err
+		if _, err := fmt.Fprintln(out, "  No Costpoint charge lines."); err != nil {
+			return err
+		}
 	}
 	for _, line := range sheet.Lines {
 		parts := []string{line.Project}
@@ -202,5 +206,13 @@ func printCostpointHours(out io.Writer, sheet costpoint.Timesheet) error {
 			}
 		}
 	}
-	return nil
+	signed := "No"
+	if sheet.IsSigned() {
+		signed = "Yes"
+	}
+	if sheet.Status != "Signed" {
+		signed += " (" + sheet.Status + ")"
+	}
+	_, err := fmt.Fprintf(out, "\nSigned: %s\n", signed)
+	return err
 }

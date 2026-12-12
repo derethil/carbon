@@ -22,6 +22,10 @@ type Timesheet struct {
 	employee string
 }
 
+func (sheet Timesheet) IsSigned() bool {
+	return signedStatus(sheet.Status)
+}
+
 type TimesheetLine struct {
 	ChargeLine
 	Hours []string
@@ -225,7 +229,7 @@ func (r *TimesheetReview) Sign(sheet Timesheet, confirmDialog func(string) (bool
 	if err != nil {
 		return false, fmt.Errorf("Costpoint may have signed the timesheet. Could not verify: %w", err)
 	}
-	if !persisted.Ending.Equal(sheet.Ending) || persisted.employee != sheet.employee || !signedStatus(persisted.Status) {
+	if !persisted.Ending.Equal(sheet.Ending) || persisted.employee != sheet.employee || !persisted.IsSigned() {
 		return false, fmt.Errorf("could not verify the signature on the Costpoint timesheet ending %s", sheet.Ending.Format(time.DateOnly))
 	}
 	if !matchesReviewedHours(sheet, persisted) {
