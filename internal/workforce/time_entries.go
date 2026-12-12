@@ -204,11 +204,16 @@ func openDateRange(ctx context.Context) error {
 	open := timeEntriesScript(`
 		const input = dateInput();
 		if ((!table() && !emptyMessage()) || !input || !visible(input)) return false;
-		if (input.getAttribute('aria-expanded') !== 'true') {
-			const toggle = input.nextElementSibling;
-			(toggle?.matches('[role="button"], button') ? toggle : input).click();
-		}
-		return true;
+		if (dateOptions().some(option => option.innerText.trim().includes('\n'))) return true;
+		if (input.getAttribute('aria-expanded') === 'true') return false;
+		// The visible input can render before Workforce attaches its event handler.
+		const now = performance.now();
+		const lastClick = window.carbonDateRangeClick;
+		if (lastClick?.input === input && now - lastClick.at < 250) return false;
+		window.carbonDateRangeClick = {input, at: now};
+		const toggle = input.nextElementSibling;
+		(toggle?.matches('[role="button"], button') ? toggle : input).click();
+		return false;
 	`)
 	if _, err := chromedp.Run(ctx, chromedp.Poll[bool](open)); err != nil {
 		return fmt.Errorf("open Workforce date range: %w", err)
