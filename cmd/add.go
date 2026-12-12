@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -47,74 +46,31 @@ func saveWorkforceEntry(ctx context.Context, cmd *cli.Command) error {
 	}
 	options := startEntryOptions(ctx, workforce.FromConfig(cfg), cache)
 	defer options.Close()
+	defer options.saveCache(cmd)
 
-	date, err := readEntryValue(ctx, cmd, "date", "Work date (YYYY-MM-DD)", time.Now().Format(time.DateOnly), parseEntryDate)
+	draft, err := readWorkforceEntry(ctx, cmd, options, cfg.Entry)
 	if err != nil {
 		return err
 	}
-
-	minutes, err := readEntryValue(ctx, cmd, "hours", "Hours (8, 7.5, or 7:30)", cfg.Entry.Hours, parseEntryMinutes)
+	if !draft.confirmed {
+		fmt.Fprintln(cmd.Writer, "Time entry canceled.")
+		return nil
+	}
+	services, err := options.servicesFor(ctx, draft.customer)
 	if err != nil {
 		return err
 	}
-
-	customer, employer, err := options.chooseCustomer(ctx, cmd, cfg.Entry.Customer)
-	if err != nil {
-		return err
-	}
-	service, liveServices, err := options.chooseService(ctx, cmd, customer, employer, cfg.Entry)
-	if err != nil {
-		return err
-	}
-
-	notes, err := readEntryValue(ctx, cmd, "note", "Notes", "", parseEntryNote)
-	if err != nil {
-		return err
-	}
-
-	if liveServices.form == nil {
-		liveServices, err = options.servicesFor(ctx, cmd, customer, employer, cfg.Entry.Customer)
-		if err != nil {
-			return err
-		}
-		if _, found := findLiveChoice(liveServices.choices, service); !found || liveServices.customerChanged {
-			fmt.Fprintln(cmd.Writer, "Choose a service from the current Workforce list.")
-			service, _, err = chooseEntryOption(ctx, cmd, "Service", liveOptions(liveServices.choices), cfg.Entry.Service, false)
-			if err != nil {
-				return err
-			}
-		}
-	}
-	liveService, found := findLiveChoice(liveServices.choices, service)
+	service, found := findLiveChoice(services, draft.service)
 	if !found {
-		return errors.New("the selected service is no longer in the Workforce list")
+		return fmt.Errorf("service %q is no longer in the Workforce list for %q", draft.service.Label, draft.customer.Label)
 	}
-	form := liveServices.form
-	if err := form.SelectService(liveService); err != nil {
+	form := options.live.form
+	if err := form.SelectService(ctx, service); err != nil {
 		return err
 	}
-	values, err := form.Fill(workforce.EntryValues{
-		Date:     date,
-		Minutes:  minutes,
-		Customer: liveServices.customer.Value,
-		Service:  liveService.Value,
-		Notes:    notes,
-	})
+	values, err := form.Fill(draft.values)
 	if err != nil {
 		return err
-	}
-
-	duration, day := formatEntryMinutes(values.Minutes), values.Date.Format(time.DateOnly)
-	if !cmd.Bool("yes") {
-		question := fmt.Sprintf("Save %s for %s in Workforce?", duration, day)
-		confirmed, err := cliutil.PromptForConfirmation(ctx, question)
-		if err != nil {
-			return err
-		}
-		if !confirmed {
-			fmt.Fprintln(cmd.Writer, "Time entry canceled.")
-			return nil
-		}
 	}
 
 	stop := cliutil.StartProgress(cmd.Writer, "Saving Workforce time entry")
@@ -123,6 +79,6 @@ func saveWorkforceEntry(ctx context.Context, cmd *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(cmd.Writer, "Saved %s for %s in Workforce.\n", duration, day)
+	fmt.Fprintf(cmd.Writer, "Saved %s for %s in Workforce.\n", formatEntryMinutes(values.Minutes), values.Date.Format(time.DateOnly))
 	return nil
 }

@@ -17,7 +17,7 @@
       };
       # The SDK's optional embedded libraries are absent from its Go module.
       proxyVendor = true;
-      vendorHash = "sha256-py2EO70ieIsUidSmYPfUu8xpNhNzoZ2t1yNlKQhXOuw=";
+      vendorHash = "sha256-In/7VrVKQoK+GF/lAe2eorZcqgYHKC2DSurVS2GMakg=";
 
       nativeBuildInputs = [pkgs.makeWrapper];
       postFixup = ''

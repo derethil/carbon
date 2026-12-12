@@ -22,24 +22,36 @@ const describeEntryChoice = `option => {
   return { ID: option.id, Value: value, Label: details ? value + ' (' + details + ')' : value };
 }`
 
-func (f *EntryForm) Customers() ([]EntryChoice, error) {
-	return f.readChoices(customerField, "customer")
+func (f *EntryForm) Customers(ctx context.Context) ([]EntryChoice, error) {
+	return f.readChoices(ctx, customerField, "customer")
 }
 
-func (f *EntryForm) SelectCustomer(choice EntryChoice) error {
-	return f.selectChoice(customerField, "customer", choice)
+func (f *EntryForm) SelectCustomer(ctx context.Context, choice EntryChoice) error {
+	return f.selectChoice(ctx, customerField, "customer", choice)
 }
 
-func (f *EntryForm) Services() ([]EntryChoice, error) {
-	return f.readChoices(serviceField, "service")
+func (f *EntryForm) Services(ctx context.Context) ([]EntryChoice, error) {
+	return f.readChoices(ctx, serviceField, "service")
 }
 
-func (f *EntryForm) SelectService(choice EntryChoice) error {
-	return f.selectChoice(serviceField, "service", choice)
+func (f *EntryForm) SelectService(ctx context.Context, choice EntryChoice) error {
+	return f.selectChoice(ctx, serviceField, "service", choice)
 }
 
-func (f *EntryForm) readChoices(selector, field string) ([]EntryChoice, error) {
-	ctx, cancel := context.WithTimeout(f.tab, 15*time.Second)
+func (f *EntryForm) choiceContext(request context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(f.tab, timeout)
+	stop := context.AfterFunc(request, cancel)
+	if request.Err() != nil {
+		cancel()
+	}
+	return ctx, func() {
+		stop()
+		cancel()
+	}
+}
+
+func (f *EntryForm) readChoices(request context.Context, selector, field string) ([]EntryChoice, error) {
+	ctx, cancel := f.choiceContext(request, 15*time.Second)
 	defer cancel()
 
 	open := entryChoiceScript(selector, `
@@ -72,8 +84,8 @@ func (f *EntryForm) readChoices(selector, field string) ([]EntryChoice, error) {
 	return choices, nil
 }
 
-func (f *EntryForm) selectChoice(selector, field string, choice EntryChoice) error {
-	ctx, cancel := context.WithTimeout(f.tab, 10*time.Second)
+func (f *EntryForm) selectChoice(request context.Context, selector, field string, choice EntryChoice) error {
+	ctx, cancel := f.choiceContext(request, 10*time.Second)
 	defer cancel()
 
 	click := entryChoiceScript(selector, `

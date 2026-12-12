@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -9,35 +8,49 @@ import (
 	"strings"
 	"time"
 
-	"github.com/derethil/carbon/internal/cliutil"
+	"charm.land/huh/v2"
 	"github.com/urfave/cli/v3"
 )
 
-func readEntryValue[T any](ctx context.Context, cmd *cli.Command, flag, question, preset string, parse func(string) (T, error)) (T, error) {
-	if cmd.IsSet(flag) {
-		value, err := parse(strings.TrimSpace(cmd.String(flag)))
-		if err != nil {
-			return value, fmt.Errorf("--%s: %w", flag, err)
-		}
-		return value, nil
-	}
-
-	input, err := cliutil.PromptForValue(ctx, question, preset, func(value string) error {
-		_, err := parse(value)
+func entryInput[T any](cmd *cli.Command, flag, title string, value *string, goingBack *bool, parse func(string) (T, error)) (huh.Field, error) {
+	validate := func(input string) error {
+		_, err := parse(strings.TrimSpace(input))
 		return err
-	})
-	if err != nil {
-		var zero T
-		return zero, err
 	}
-	return parse(input)
+	if cmd.IsSet(flag) {
+		*value = cmd.String(flag)
+		if err := validate(*value); err != nil {
+			return nil, fmt.Errorf("--%s: %w", flag, err)
+		}
+		return nil, nil
+	}
+	return huh.NewInput().Key(flag).Title(title).Value(value).Validate(validateEntryField(goingBack, validate)), nil
 }
 
-func parseEntryNote(input string) (string, error) {
-	if input == "" {
-		return "", errors.New("enter a note")
+func entryNoteInput(cmd *cli.Command, note *string, goingBack *bool) (huh.Field, error) {
+	validate := func(input string) error {
+		if strings.TrimSpace(input) == "" {
+			return errors.New("enter a note")
+		}
+		return nil
 	}
-	return input, nil
+	if cmd.IsSet("note") {
+		*note = cmd.String("note")
+		if err := validate(*note); err != nil {
+			return nil, fmt.Errorf("--note: %w", err)
+		}
+		return nil, nil
+	}
+	return huh.NewText().Title("Notes").Lines(3).CharLimit(0).Value(note).Validate(validateEntryField(goingBack, validate)), nil
+}
+
+func validateEntryField[T any](goingBack *bool, validate func(T) error) func(T) error {
+	return func(value T) error {
+		if *goingBack {
+			return nil
+		}
+		return validate(value)
+	}
 }
 
 func parseEntryDate(input string) (time.Time, error) {
