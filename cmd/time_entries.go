@@ -9,7 +9,6 @@ import (
 	"charm.land/bubbles/v2/list"
 	"charm.land/huh/v2"
 	"github.com/charmbracelet/x/term"
-	"github.com/derethil/carbon/internal/cliutil"
 	"github.com/derethil/carbon/internal/config"
 	"github.com/derethil/carbon/internal/workforce"
 	"github.com/urfave/cli/v3"
@@ -20,16 +19,7 @@ var errTimeEntryRequired = errors.New("choose a time entry")
 
 func openWorkforceTimeEntries(ctx context.Context, cmd *cli.Command) (*workforce.TimeEntries, error) {
 	browser := workforce.FromConfig(config.FromContext(ctx))
-	stop := cliutil.StartProgress(cmd.Writer, "Opening Workforce time entries")
-	page, err := browser.OpenTimeEntries(ctx)
-	stop()
-	if !errors.Is(err, workforce.ErrSignInRequired) {
-		return page, err
-	}
-	if err := signInForTimeEntries(ctx, cmd, browser); err != nil {
-		return nil, err
-	}
-	return browser.OpenTimeEntries(ctx)
+	return signInForTimeEntries(ctx, cmd, browser)
 }
 
 func timeEntryLabel(entry workforce.TimeEntry) string {

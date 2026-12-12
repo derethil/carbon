@@ -66,7 +66,7 @@ func loginWorkforce(ctx context.Context, cmd *cli.Command, cfg config.Config) er
 	visible := cmd.Bool("visible")
 	if visible {
 		stop()
-		fmt.Fprintln(cmd.Writer, "Chromium is visible for Workforce sign-in steps that need manual input.")
+		fmt.Fprintln(cmd.Writer, "Finish Workforce sign-in in Chromium.")
 	}
 
 	askCredential := func(key string) (string, error) {
@@ -74,13 +74,9 @@ func loginWorkforce(ctx context.Context, cmd *cli.Command, cfg config.Config) er
 		return promptForCredential(ctx, key)
 	}
 	replace := cmd.Bool("replace-credentials")
-	err := runWorkforceLogin(ctx, browser, workforce.SignInOptions{
-		Visible: visible,
-		ReadCode: func() (string, error) {
-			stop()
-			return cliutil.PromptForHiddenInput(ctx, "Intuit verification code", validateVerificationCode)
-		},
-	}, askCredential, replace)
+	options := workforceSignInPrompts(ctx, stop)
+	options.Visible = visible
+	err := runWorkforceLogin(ctx, browser, options, askCredential, replace)
 	stop()
 	if err != nil {
 		return err
@@ -159,15 +155,38 @@ func promptForCostpointCredential(ctx context.Context, key string) (string, erro
 }
 
 func runWorkforceLogin(ctx context.Context, browser workforce.Browser, options workforce.SignInOptions, askCredential func(string) (string, error), replace bool) error {
+	options, saveCredentials := workforceCredentials(options, askCredential, replace)
+	outcome, err := browser.Authenticate(ctx, options)
+	if err != nil {
+		return workforceSignInError(err, options.Visible)
+	}
+	return saveCredentials(outcome)
+}
+
+func workforceCredentials(options workforce.SignInOptions, askCredential func(string) (string, error), replace bool) (workforce.SignInOptions, func(workforce.SignInOutcome) error) {
 	readCredentials := credentials.LoadWorkforce
 	if replace {
 		readCredentials = credentials.PromptWorkforce
 	}
 
 	var login credentials.Workforce
+	var enteredEmail string
 	options.FreshProfile = replace
+	options.ReadAccountEmail = func() (string, error) {
+		email, err := credentials.LoadWorkforceEmail()
+		if err != nil || strings.TrimSpace(email) != "" {
+			return email, err
+		}
+		enteredEmail, err = askCredential(credentials.WorkforceEmail)
+		return enteredEmail, err
+	}
 	options.ReadCredentials = func() (workforce.Credentials, error) {
-		pair, err := readCredentials(askCredential)
+		pair, err := readCredentials(func(key string) (string, error) {
+			if key == credentials.WorkforceEmail && enteredEmail != "" {
+				return enteredEmail, nil
+			}
+			return askCredential(key)
+		})
 		if err != nil {
 			return workforce.Credentials{}, err
 		}
@@ -175,35 +194,80 @@ func runWorkforceLogin(ctx context.Context, browser workforce.Browser, options w
 		return workforce.Credentials{Email: pair.Email, Password: pair.Password}, nil
 	}
 
-	outcome, err := browser.Authenticate(ctx, options)
-	if errors.Is(err, workforce.ErrSignInStalled) {
-		return fmt.Errorf("%w. Use --visible to see the Intuit prompt", err)
-	}
-	if err != nil {
-		return err
-	}
-
-	if replace {
-		if outcome != workforce.VerifiedCredentials {
-			return errors.New("Intuit did not verify the replacement credentials")
+	return options, func(outcome workforce.SignInOutcome) error {
+		if replace {
+			if outcome != workforce.VerifiedCredentials {
+				return errors.New("Intuit did not verify the replacement credentials")
+			}
+			return login.Replace()
 		}
-		return login.Replace()
+		if outcome == workforce.VerifiedCredentials {
+			return login.Save()
+		}
+		return nil
 	}
-	if outcome == workforce.VerifiedCredentials {
-		return login.Save()
-	}
-	return nil
 }
 
-func signInForTimeEntries(ctx context.Context, cmd *cli.Command, browser workforce.Browser) error {
-	fmt.Fprintln(cmd.ErrWriter, "Sign in to Workforce to continue.")
-	options := workforce.SignInOptions{
-		ReadCode: func() (string, error) {
-			return cliutil.PromptForHiddenInput(ctx, "Intuit verification code", validateVerificationCode)
-		},
+func workforceSignInError(err error, visible bool) error {
+	if !visible && workforce.RequiresVisibleSignIn(err) {
+		return fmt.Errorf("%w. Use carbon login --visible --skip-costpoint to finish the Intuit sign-in in Chromium", err)
+	}
+	return err
+}
+
+func signInForTimeEntries(ctx context.Context, cmd *cli.Command, browser workforce.Browser) (*workforce.TimeEntries, error) {
+	stop := cliutil.StartProgress(cmd.Writer, "Opening Workforce time entries")
+	defer stop()
+	options := workforceSignInPrompts(ctx, stop)
+	options.OnSignIn = func() {
+		stop()
+		fmt.Fprintln(cmd.ErrWriter, "Sign in to Workforce to continue.")
 	}
 	ask := func(key string) (string, error) { return promptForCredential(ctx, key) }
-	return runWorkforceLogin(ctx, browser, options, ask, false)
+	options, saveCredentials := workforceCredentials(options, ask, false)
+	page, outcome, err := browser.OpenAuthenticatedTimeEntries(ctx, options)
+	if err != nil {
+		return nil, workforceSignInError(err, false)
+	}
+	if err := saveCredentials(outcome); err != nil {
+		page.Close()
+		return nil, err
+	}
+	return page, nil
+}
+
+func workforceSignInPrompts(ctx context.Context, beforePrompt func()) workforce.SignInOptions {
+	var promptedForCode bool
+	return workforce.SignInOptions{
+		ReadCode: func(delivery string) (string, error) {
+			beforePrompt()
+			title := "Intuit verification code"
+			if promptedForCode {
+				title = "Next " + title
+			}
+			switch delivery {
+			case "text", "email":
+				title += " from " + delivery
+			case "call":
+				title += " from the call"
+			}
+			promptedForCode = true
+			return cliutil.PromptForHiddenInput(ctx, title, validateVerificationCode)
+		},
+		ChooseVerification: func(methods []string) (string, error) {
+			beforePrompt()
+			labels := map[string]string{"text": "Text a code", "call": "Call with a code", "email": "Email a code"}
+			choices := make([]string, len(methods))
+			for i, method := range methods {
+				choices[i] = labels[method]
+			}
+			selected, err := cliutil.PromptForChoice(ctx, "How should Intuit send the verification code?", choices, 0)
+			if err != nil {
+				return "", err
+			}
+			return methods[selected], nil
+		},
+	}
 }
 
 func promptForCredential(ctx context.Context, key string) (string, error) {

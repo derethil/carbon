@@ -39,20 +39,45 @@ type TimeEntry struct {
 }
 
 func (b Browser) OpenTimeEntries(ctx context.Context) (*TimeEntries, error) {
-	tab, closeTab, err := b.open(ctx, false)
+	page, _, err := b.openTimeEntries(ctx, nil)
+	return page, err
+}
+
+// OpenAuthenticatedTimeEntries keeps the signed-in tab open for the operation that requested it.
+func (b Browser) OpenAuthenticatedTimeEntries(ctx context.Context, options SignInOptions) (*TimeEntries, SignInOutcome, error) {
+	return b.openTimeEntries(ctx, &options)
+}
+
+func (b Browser) openTimeEntries(ctx context.Context, options *SignInOptions) (*TimeEntries, SignInOutcome, error) {
+	tab, closeTab, err := b.open(ctx, options != nil && options.Visible)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	stage, err := openTimePage(tab, 30*time.Second)
 	if err != nil {
 		closeTab()
-		return nil, fmt.Errorf("open Workforce Time entries: %w", err)
+		return nil, 0, fmt.Errorf("open Workforce Time entries: %w", err)
 	}
-	if stage != signInComplete {
+	page := &TimeEntries{tab: tab, closeTab: func() {
+		// Let Chromium save any renewed session cookies before releasing the profile.
+		if tab.Err() == nil {
+			_ = closeLoginBrowser(tab)
+		}
 		closeTab()
-		return nil, ErrSignInRequired
+	}}
+	if stage == signInComplete {
+		return page, ReusedSession, nil
 	}
-	return &TimeEntries{tab: tab, closeTab: closeTab}, nil
+	if options == nil {
+		closeTab()
+		return nil, 0, ErrSignInRequired
+	}
+	outcome, err := b.signIn(tab, stage, *options)
+	if err != nil {
+		closeTab()
+		return nil, 0, err
+	}
+	return page, outcome, nil
 }
 
 func (p *TimeEntries) Close() {

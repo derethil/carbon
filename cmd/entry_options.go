@@ -68,6 +68,10 @@ func loadEntryOptions(ctx context.Context, browser workforce.Browser, refreshCus
 	if err != nil {
 		return entryLookup{err: err}
 	}
+	return readEntryOptions(ctx, form, refreshCustomers)
+}
+
+func readEntryOptions(ctx context.Context, form *workforce.EntryForm, refreshCustomers bool) entryLookup {
 	employer, err := form.Employer()
 	if err != nil {
 		form.Close()
@@ -120,10 +124,15 @@ func (o *entryOptions) wait(ctx context.Context) error {
 }
 
 func (o *entryOptions) signIn(ctx context.Context, cmd *cli.Command) error {
-	if err := signInForTimeEntries(ctx, cmd, o.browser); err != nil {
+	page, err := signInForTimeEntries(ctx, cmd, o.browser)
+	if err != nil {
 		return err
 	}
-	result := loadEntryOptions(ctx, o.browser, false)
+	form, err := page.OpenEntryForm()
+	if err != nil {
+		return err
+	}
+	result := readEntryOptions(ctx, form, false)
 	if result.err != nil {
 		return result.err
 	}

@@ -36,7 +36,10 @@ func (b Browser) OpenTimeEntry(ctx context.Context) (*EntryForm, error) {
 	if err != nil {
 		return nil, err
 	}
+	return page.OpenEntryForm()
+}
 
+func (page *TimeEntries) OpenEntryForm() (*EntryForm, error) {
 	load, cancel := context.WithTimeout(page.tab, 30*time.Second)
 	defer cancel()
 	if err := chromedp.Do(load,

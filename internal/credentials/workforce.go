@@ -32,15 +32,10 @@ type secret struct {
 }
 
 func LoadWorkforce(ask func(string) (string, error)) (Workforce, error) {
-	path, err := ensureManifest(config.ConfigDir)
+	resolver, err := workforceSecretResolver()
 	if err != nil {
 		return Workforce{}, err
 	}
-
-	resolver := secretspec.New().
-		WithPath(path).
-		WithProfile(profile).
-		WithReason("Sign in to QuickBooks Workforce")
 
 	var login Workforce
 	for _, key := range []string{WorkforceEmail, WorkforcePassword} {
@@ -62,6 +57,25 @@ func LoadWorkforce(ask func(string) (string, error)) (Workforce, error) {
 		}
 	}
 	return login, nil
+}
+
+func LoadWorkforceEmail() (string, error) {
+	resolver, err := workforceSecretResolver()
+	if err != nil {
+		return "", err
+	}
+	return resolveSecret(resolver, WorkforceEmail)
+}
+
+func workforceSecretResolver() (*secretspec.Builder, error) {
+	path, err := ensureManifest(config.ConfigDir)
+	if err != nil {
+		return nil, err
+	}
+	return secretspec.New().
+		WithPath(path).
+		WithProfile(profile).
+		WithReason("Sign in to QuickBooks Workforce"), nil
 }
 
 func resolveSecret(resolver *secretspec.Builder, key string) (string, error) {

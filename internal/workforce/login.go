@@ -11,10 +11,13 @@ import (
 )
 
 type SignInOptions struct {
-	Visible         bool
-	FreshProfile    bool
-	ReadCredentials func() (Credentials, error)
-	ReadCode        func() (string, error)
+	Visible            bool
+	FreshProfile       bool
+	ReadCredentials    func() (Credentials, error)
+	ReadAccountEmail   func() (string, error)
+	ReadCode           func(string) (string, error)
+	ChooseVerification func([]string) (string, error)
+	OnSignIn           func()
 }
 
 type Credentials struct {
@@ -51,21 +54,25 @@ func (e signInPromptError) Error() string {
 	return string(e)
 }
 
+func RequiresVisibleSignIn(err error) bool {
+	var promptError signInPromptError
+	return errors.As(err, &promptError) || errors.Is(err, ErrSignInStalled)
+}
+
 type signInStep string
 
 const (
-	signInEmail        signInStep = "email"
-	signInPassword     signInStep = "password"
-	signInVerification signInStep = "verification"
-	signInCode         signInStep = "code"
-	signInComplete     signInStep = "workforce"
+	signInRememberedAccount signInStep = "remembered-account"
+	signInEmail             signInStep = "email"
+	signInPassword          signInStep = "password"
+	signInVerification      signInStep = "verification"
+	signInCode              signInStep = "code"
+	signInCodeRejected      signInStep = "code-rejected"
+	signInCodeLimited       signInStep = "code-limited"
+	signInComplete          signInStep = "workforce"
 )
 
 func (b Browser) Authenticate(ctx context.Context, options SignInOptions) (SignInOutcome, error) {
-	if b.verificationMethod != "text" && b.verificationMethod != "call" {
-		return 0, errors.New("Workforce verification method must be text or call")
-	}
-
 	if options.FreshProfile {
 		profile, err := os.MkdirTemp("", "carbon-verify-credentials-")
 		if err != nil {
@@ -88,6 +95,12 @@ func (b Browser) Authenticate(ctx context.Context, options SignInOptions) (SignI
 	if step == signInComplete {
 		return ReusedSession, closeLoginBrowser(tab)
 	}
+	if options.Visible && !options.FreshProfile {
+		if err := waitForVisibleLogin(tab); err != nil {
+			return 0, err
+		}
+		return CompletedWithoutVerifyingCredentials, closeLoginBrowser(tab)
+	}
 	if options.FreshProfile && step != signInEmail {
 		return 0, fmt.Errorf("expected Intuit to request the email, but got the %s step", step)
 	}
@@ -100,8 +113,15 @@ func (b Browser) Authenticate(ctx context.Context, options SignInOptions) (SignI
 }
 
 func (b Browser) signIn(tab context.Context, step signInStep, options SignInOptions) (SignInOutcome, error) {
+	if b.verificationMethod != "text" && b.verificationMethod != "call" && b.verificationMethod != "email" {
+		return 0, errors.New("Workforce verification method must be text, call, or email")
+	}
+	if options.OnSignIn != nil {
+		options.OnSignIn()
+	}
 	submitted := make(map[signInStep]bool)
 	var login *Credentials
+	var delivery string
 	for step != signInComplete {
 		if login == nil && (step == signInEmail || step == signInPassword) {
 			pair, err := options.ReadCredentials()
@@ -113,13 +133,28 @@ func (b Browser) signIn(tab context.Context, step signInStep, options SignInOpti
 
 		var code string
 		if step == signInCode {
-			value, err := options.ReadCode()
+			value, err := options.ReadCode(delivery)
 			if err != nil {
 				return 0, err
 			}
 			code = value
 		}
-		if err := b.completeSignInStep(tab, step, login, code); err != nil {
+		var err error
+		var switchingAccount bool
+		switch step {
+		case signInRememberedAccount:
+			switchingAccount, err = selectRememberedWorkforceAccount(tab, options.ReadAccountEmail)
+		case signInVerification:
+			method := b.verificationMethod
+			if submitted[signInCode] {
+				// Confirm any new delivery choice before requesting another code.
+				method = ""
+			}
+			delivery, err = requestVerification(tab, method, options.ChooseVerification)
+		default:
+			err = completeSignInStep(tab, step, login, code)
+		}
+		if err != nil {
 			var promptError signInPromptError
 			if options.Visible && tab.Err() == nil &&
 				(errors.As(err, &promptError) || errors.Is(err, context.DeadlineExceeded)) {
@@ -133,7 +168,14 @@ func (b Browser) signIn(tab context.Context, step signInStep, options SignInOpti
 		if err != nil && (!errors.Is(err, context.DeadlineExceeded) || tab.Err() != nil) {
 			return 0, &SignInError{step: step, err: err}
 		}
-		if err != nil || submitted[next] {
+		if err == nil && switchingAccount && next != signInEmail {
+			return 0, &SignInError{step: step, err: signInPromptError("Intuit did not open the email form for the configured Workforce account")}
+		}
+		if next == signInCodeRejected || next == signInCodeLimited {
+			return 0, &SignInError{step: step, err: verificationFailure(string(next))}
+		}
+		repeatedCredentials := submitted[next] && (next == signInRememberedAccount || next == signInEmail || next == signInPassword)
+		if err != nil || repeatedCredentials {
 			if options.Visible {
 				return CompletedWithoutVerifyingCredentials, waitForVisibleLogin(tab)
 			}
@@ -151,14 +193,12 @@ func (b Browser) signIn(tab context.Context, step signInStep, options SignInOpti
 	return CompletedWithoutVerifyingCredentials, nil
 }
 
-func (b Browser) completeSignInStep(tab context.Context, step signInStep, login *Credentials, code string) error {
+func completeSignInStep(tab context.Context, step signInStep, login *Credentials, code string) error {
 	switch step {
 	case signInEmail:
 		return submitSignInFieldValue(tab, emailField, login.Email)
 	case signInPassword:
 		return submitSignInFieldValue(tab, passwordField, login.Password)
-	case signInVerification:
-		return requestVerification(tab, b.verificationMethod)
 	case signInCode:
 		return submitSignInFieldValue(tab, codeField, code)
 	default:
@@ -174,6 +214,12 @@ func stalledSignIn(tab context.Context, step signInStep) error {
 
 	// A redirect can complete authentication without landing on the time page.
 	if step == signInPassword || step == signInCode {
+		ctx, cancel := context.WithTimeout(tab, 5*time.Second)
+		location, err := chromedp.Run(ctx, chromedp.Location())
+		cancel()
+		if err != nil || isIntuitSignIn(location) {
+			return failure
+		}
 		current, err := openTimePage(tab, 8*time.Second)
 		if err == nil && current == signInComplete {
 			return nil
@@ -197,13 +243,16 @@ func openTimePage(tab context.Context, timeout time.Duration) (signInStep, error
 func nextSignInStep(tab context.Context, current signInStep) (signInStep, error) {
 	ctx, cancel := context.WithTimeout(tab, 20*time.Second)
 	defer cancel()
+	if current == signInCode {
+		return waitForSignInScreen(ctx, signInStageAfterCode, signInCode)
+	}
 	return waitForSignInStep(ctx, current)
 }
 
 func waitForVisibleLogin(tab context.Context) error {
 	ctx, cancel := context.WithTimeout(tab, 5*time.Minute)
 	defer cancel()
-	_, err := waitForSignInStep(ctx, signInEmail, signInPassword, signInVerification, signInCode)
+	_, err := waitForSignInStep(ctx, signInRememberedAccount, signInEmail, signInPassword, signInVerification, signInCode)
 	if err != nil {
 		return fmt.Errorf("complete verification in Chromium to reach the Workforce time page: %w", err)
 	}
