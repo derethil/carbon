@@ -2,6 +2,7 @@ package workforce
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -19,6 +20,7 @@ type TimeEntries struct {
 	tab      context.Context
 	closeTab func()
 	period   string
+	dates    string
 }
 
 type TimeEntry struct {
@@ -67,67 +69,124 @@ func (p *TimeEntries) Recent() ([]TimeEntry, error) {
 		}
 		entries = append(entries, previous...)
 	}
-	sort.SliceStable(entries, func(i, j int) bool { return entries[i].Date > entries[j].Date })
+	sortTimeEntries(entries)
 	return entries[:min(limit, len(entries))], nil
+}
+
+func (p *TimeEntries) ListPeriod(last bool) ([]TimeEntry, string, error) {
+	presets := []string{"Last pay period", "Previous pay period"}
+	if !last {
+		presets = []string{"This pay period", "Current pay period", "This week"}
+	}
+	if err := p.selectPeriod(presets...); err != nil {
+		return nil, "", err
+	}
+	entries, err := p.listEntries()
+	return entries, fmt.Sprintf("%s (%s)", p.period, p.dates), err
+}
+
+func (p *TimeEntries) listEntries() ([]TimeEntry, error) {
+	entries, err := p.readPages(false, nil)
+	if err != nil {
+		return nil, err
+	}
+	sortTimeEntries(entries)
+	return entries, nil
+}
+
+func sortTimeEntries(entries []TimeEntry) {
+	sort.SliceStable(entries, func(i, j int) bool { return entries[i].Date > entries[j].Date })
 }
 
 func (p *TimeEntries) entriesForPeriod(period string, enough func([]TimeEntry) bool) ([]TimeEntry, error) {
 	if err := p.selectPeriod(period); err != nil {
 		return nil, err
 	}
-	page, err := p.readEntries()
+	entries, err := p.readPages(true, enough)
 	if err != nil {
 		return nil, err
 	}
-	for page.More && !enough(page.Entries) {
-		page, err = p.loadMoreEntries(page.Rows)
+	for i := range entries {
+		entries[i].period = period
+	}
+	return entries, nil
+}
+
+func (p *TimeEntries) readPages(deletableOnly bool, enough func([]TimeEntry) bool) ([]TimeEntry, error) {
+	page, err := p.readEntries(deletableOnly)
+	if err != nil {
+		return nil, err
+	}
+	for page.More && (enough == nil || !enough(page.Entries)) {
+		page, err = p.loadMoreEntries(page.Rows, deletableOnly)
 		if err != nil {
 			return nil, err
 		}
 	}
-	for i := range page.Entries {
-		page.Entries[i].period = period
-	}
 	return page.Entries, nil
 }
 
-func (p *TimeEntries) selectPeriod(period string) error {
-	if p.period == period {
+func (p *TimeEntries) selectPeriod(periods ...string) error {
+	if len(periods) == 1 && p.period == periods[0] {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(p.tab, 20*time.Second)
 	defer cancel()
-	loaded := timeEntriesScript(`return table() !== undefined || emptyMessage() !== undefined;`)
-	if _, err := chromedp.Run(ctx, chromedp.Poll[bool](loaded)); err != nil {
-		return fmt.Errorf("wait for the Workforce time entry list: %w", err)
+	if err := openDateRange(ctx); err != nil {
+		return err
 	}
-	if err := chromedp.Do(ctx, chromedp.Click(chromedp.CSS(dateRangeInput))); err != nil {
-		return fmt.Errorf("open Workforce date range: %w", err)
+	names, err := json.Marshal(periods)
+	if err != nil {
+		return err
 	}
 	selectPeriod := timeEntriesScript(`
-		const options = [...document.querySelectorAll('[role="option"]')].filter(option =>
-			visible(option) && option.innerText.trim().split('\n')[0] === ` + strconv.Quote(period) + `);
-		if (options.length !== 1) return false;
-		const expectedRange = options[0].innerText.trim().split('\n').slice(1).join(' ').trim();
-		if (!expectedRange) return false;
-		const dateInput = document.querySelector(` + strconv.Quote(dateRangeInput) + `);
-		window.carbonPreviousTimeList = dateInput.value === expectedRange ? null : (table() ?? emptyMessage());
-		options[0].click();
-		return expectedRange;
+		const options = dateOptions();
+		const periods = ` + string(names) + `;
+		for (const period of periods) {
+			const matches = options.filter(option => option.innerText.trim().split('\n')[0] === period);
+			if (matches.length !== 1) continue;
+			const dates = matches[0].innerText.trim().split('\n').slice(1).join(' ').trim();
+			if (!dates) return false;
+			savePreviousList(dates);
+			matches[0].click();
+			return { Period: period, Dates: dates };
+		}
+		return false;
 	`)
-	expectedRange, err := chromedp.Run(ctx, chromedp.Poll[string](selectPeriod))
+	selected, err := chromedp.Run(ctx, chromedp.Poll[struct{ Period, Dates string }](selectPeriod))
 	if err != nil {
-		return fmt.Errorf("select Workforce date range %q: %w", period, err)
+		return fmt.Errorf("select Workforce date range %q: %w", periods[0], err)
 	}
+	if err := waitForDateRange(ctx, selected.Dates); err != nil {
+		return fmt.Errorf("load Workforce time entries for %q: %w", selected.Period, err)
+	}
+	p.period, p.dates = selected.Period, selected.Dates
+	return nil
+}
+
+func openDateRange(ctx context.Context) error {
+	open := timeEntriesScript(`
+		const input = dateInput();
+		if ((!table() && !emptyMessage()) || !input || !visible(input)) return false;
+		if (input.getAttribute('aria-expanded') !== 'true') {
+			const toggle = input.nextElementSibling;
+			(toggle?.matches('[role="button"], button') ? toggle : input).click();
+		}
+		return true;
+	`)
+	if _, err := chromedp.Run(ctx, chromedp.Poll[bool](open)); err != nil {
+		return fmt.Errorf("open Workforce date range: %w", err)
+	}
+	return nil
+}
+
+func waitForDateRange(ctx context.Context, dates string) error {
 	ready := timeEntriesScript(`
-		return document.querySelector(` + strconv.Quote(dateRangeInput) + `)?.value === ` + strconv.Quote(expectedRange) + ` &&
+		return dateInput()?.value === ` + strconv.Quote(dates) + ` &&
 			!window.carbonPreviousTimeList?.isConnected && (table() !== undefined || emptyMessage() !== undefined);
 	`)
-	if _, err := chromedp.Run(ctx, chromedp.Poll[bool](ready)); err != nil {
-		return fmt.Errorf("load Workforce time entries for %q: %w", period, err)
-	}
-	p.period = period
-	return nil
+	_, err := chromedp.Run(ctx, chromedp.Poll[bool](ready))
+	return err
 }
 
 type timeEntryPage struct {
@@ -136,13 +195,13 @@ type timeEntryPage struct {
 	More    bool
 }
 
-func (p *TimeEntries) readEntries() (timeEntryPage, error) {
+func (p *TimeEntries) readEntries(deletableOnly bool) (timeEntryPage, error) {
 	ctx, cancel := context.WithTimeout(p.tab, 20*time.Second)
 	defer cancel()
 	read := timeEntriesScript(`
 		const list = table();
 		if (!list) return emptyMessage() ? {} : false;
-		return { Entries: rows(list).map(row => row.details), Rows: entryRowCount(list), More: !!moreButton(list) };
+		return { Entries: rows(list, ` + strconv.FormatBool(deletableOnly) + `).map(row => row.details), Rows: entryRowCount(list), More: !!moreButton(list) };
 	`)
 	page, err := chromedp.Run(ctx, chromedp.Poll[timeEntryPage](read))
 	if err != nil {
@@ -151,7 +210,7 @@ func (p *TimeEntries) readEntries() (timeEntryPage, error) {
 	return page, nil
 }
 
-func (p *TimeEntries) loadMoreEntries(previousRows int) (timeEntryPage, error) {
+func (p *TimeEntries) loadMoreEntries(previousRows int, deletableOnly bool) (timeEntryPage, error) {
 	ctx, cancel := context.WithTimeout(p.tab, 20*time.Second)
 	defer cancel()
 	showMore := timeEntriesScript(`
@@ -173,7 +232,7 @@ func (p *TimeEntries) loadMoreEntries(previousRows int) (timeEntryPage, error) {
 		if (!button && !finished) return false;
 		if (button && (button.disabled || button.getAttribute('aria-disabled') === 'true')) return false;
 		if (count <= ` + strconv.Itoa(previousRows) + ` && !finished) return false;
-		return { Entries: rows(list).map(row => row.details), Rows: count, More: !!button };
+		return { Entries: rows(list, ` + strconv.FormatBool(deletableOnly) + `).map(row => row.details), Rows: count, More: !!button };
 	`)
 	page, err := chromedp.Run(ctx, chromedp.Poll[timeEntryPage](loaded))
 	if err != nil {
@@ -197,20 +256,28 @@ func timeEntriesScript(action string) string {
 		const moreButton = list => [...list.querySelectorAll('tfoot button')].find(button =>
 			visible(button) && text(button) === 'Show more');
 		const entryRowCount = list => list.querySelectorAll('tbody tr').length;
+		const dateInput = () => document.querySelector(` + strconv.Quote(dateRangeInput) + `);
+		const dateOptions = () => {
+			const menu = document.getElementById(dateInput()?.getAttribute('aria-controls'));
+			return [...(menu ?? document).querySelectorAll('[role="option"]')].filter(visible);
+		};
+		const savePreviousList = dates => {
+			window.carbonPreviousTimeList = dateInput().value === dates ? null : (table() ?? emptyMessage());
+		};
 	` + committedTimeRows + `
-		const rows = list => {
+		const rows = (list, deletableOnly) => {
 			const headers = labels(list);
 			const entries = [];
 			for (const [row, {entry, button}] of committedRows(list)) {
 				if (!visible(row) || row.getAttribute('aria-hidden') === 'true') continue;
-				if (!button || !visible(button) || button.disabled || button.getAttribute('aria-disabled') === 'true') continue;
 				const data = entry?.timeData;
-				if (!data?.id || data.isTimeOffEntry) continue;
+				if (deletableOnly && (!data?.id || data.isTimeOffEntry || !button || !visible(button) ||
+					button.disabled || button.getAttribute('aria-disabled') === 'true')) continue;
 				const cell = label => text(row.cells[headers.indexOf(label)]);
 				const date = String(entry.date ?? '').slice(0, 10);
 				if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !cell('Hours')) continue;
 				entries.push({button, details: {
-					ID: String(data.id), Version: String(data.meta?.version ?? ''), Date: date,
+					ID: String(data?.id ?? entry.id), Version: String(data?.meta?.version ?? ''), Date: date,
 					Time: cell('Time'), Hours: cell('Hours'), Customer: cell('Customer') || cell('Customer/Project'),
 					Service: cell('Service'), Notes: cell('Notes')
 				}});

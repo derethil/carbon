@@ -40,6 +40,7 @@ var rootCmd = &cli.Command{
 		loginCmd,
 		addCmd,
 		deleteCmd,
+		listCmd,
 		probeCmd,
 	},
 }

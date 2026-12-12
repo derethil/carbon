@@ -36,7 +36,7 @@ func (p *TimeEntries) Delete(entry TimeEntry) error {
 		const expected = ` + string(expected) + `;
 		const list = table();
 		if (!list) return false;
-		const matches = rows(list).filter(row => row.details.ID === expected.ID);
+		const matches = rows(list, true).filter(row => row.details.ID === expected.ID);
 		if (matches.length !== 1 || !Object.keys(expected).every(key => matches[0].details[key] === expected[key])) return false;
 		const button = matches[0].button;
 		const menus = [...document.querySelectorAll('` + deleteMenu + `')].filter(visible);

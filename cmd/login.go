@@ -99,7 +99,7 @@ func runWorkforceLogin(ctx context.Context, browser workforce.Browser, options w
 }
 
 func signInForTimeEntries(ctx context.Context, cmd *cli.Command, browser workforce.Browser) error {
-	fmt.Fprintln(cmd.Writer, "Sign in to Workforce to continue.")
+	fmt.Fprintln(cmd.ErrWriter, "Sign in to Workforce to continue.")
 	options := workforce.SignInOptions{
 		ReadCode: func() (string, error) {
 			return cliutil.PromptForHiddenInput(ctx, "Intuit verification code", validateVerificationCode)
