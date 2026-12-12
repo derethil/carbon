@@ -6,6 +6,7 @@ require (
 	charm.land/bubbles/v2 v2.2.2
 	charm.land/bubbletea/v2 v2.3.0
 	charm.land/huh/v2 v2.0.3
+	github.com/CameronJHall/bubble-datepicker/v2 v2.0.0-20260331041313-71b58c2a7ad7
 	github.com/adrg/xdg v0.5.3
 	github.com/cachix/secretspec/secretspec-go v0.22.0
 	github.com/charmbracelet/colorprofile v0.4.3

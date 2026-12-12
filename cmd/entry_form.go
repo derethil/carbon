@@ -24,7 +24,7 @@ func readWorkforceEntry(ctx context.Context, cmd *cli.Command, options *entryOpt
 	dateText, hoursText := time.Now().Format(time.DateOnly), defaults.Hours
 	var notes string
 	navigation := entryNavigation{ctx: ctx}
-	dateField, err := entryInput(cmd, "date", "Work date (YYYY-MM-DD)", &dateText, &navigation.goingBack, parseEntryDate)
+	dateField, err := entryDateInput(cmd, &dateText, &navigation.goingBack)
 	if err != nil {
 		return entryDraft{}, err
 	}
