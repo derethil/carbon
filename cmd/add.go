@@ -20,23 +20,26 @@ var addCmd = &cli.Command{
 		&cli.StringFlag{Name: "customer", Aliases: []string{"C"}, Usage: "Workforce customer name"},
 		&cli.StringFlag{Name: "service", Aliases: []string{"s"}, Usage: "Workforce service name"},
 		&cli.StringFlag{Name: "note", Aliases: []string{"n"}, Usage: "Notes for the time entry"},
-		&cli.BoolFlag{Name: "yes", Aliases: []string{"y"}, Usage: "Skip the final save confirmation"},
+		&cli.BoolFlag{Name: "yes", Aliases: []string{"y"}, Usage: "Skip save confirmation and the Thursday review prompt"},
 	},
 	Action: func(ctx context.Context, cmd *cli.Command) error {
-		err := saveWorkforceEntry(ctx, cmd)
+		saved, err := saveWorkforceEntry(ctx, cmd)
 		if cliutil.IsUserAbort(err) {
 			fmt.Fprintln(cmd.Writer, "Time entry canceled.")
 			return nil
 		}
-		return err
+		if err != nil || !saved {
+			return err
+		}
+		return offerThursdayReview(ctx, cmd, time.Now())
 	},
 }
 
-func saveWorkforceEntry(ctx context.Context, cmd *cli.Command) error {
+func saveWorkforceEntry(ctx context.Context, cmd *cli.Command) (bool, error) {
 	cfg := config.FromContext(ctx)
 	cache, err := readEntryOptionCache(ctx, cmd)
 	if err != nil {
-		return err
+		return false, err
 	}
 	options := startEntryOptions(ctx, workforce.FromConfig(cfg), cache)
 	defer options.Close()
@@ -49,15 +52,15 @@ func saveWorkforceEntry(ctx context.Context, cmd *cli.Command) error {
 		service:  cfg.Entry.Service,
 	})
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !draft.confirmed {
 		fmt.Fprintln(cmd.Writer, "Time entry canceled.")
-		return nil
+		return false, nil
 	}
 	values, err := fillWorkforceEntry(ctx, options, draft)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	date := values.Date.Format(time.DateOnly)
@@ -69,11 +72,11 @@ func saveWorkforceEntry(ctx context.Context, cmd *cli.Command) error {
 	err = options.live.form.Save()
 	stop()
 	if err != nil {
-		return err
+		return false, err
 	}
 	cache.RecordLastCustomer(options.live.employer, draft.customer, time.Now())
 	fmt.Fprintf(cmd.Writer, "Saved %s for %s in Workforce.\n", formatEntryMinutes(values.Minutes), date)
-	return sync.apply(ctx, cmd, true)
+	return true, sync.apply(ctx, cmd, true)
 }
 
 func fillWorkforceEntry(ctx context.Context, options *entryOptions, draft entryDraft) (workforce.EntryValues, error) {
