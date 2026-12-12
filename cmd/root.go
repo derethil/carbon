@@ -43,6 +43,7 @@ var rootCmd = &cli.Command{
 		deleteCmd,
 		listCmd,
 		reviewCmd,
+		syncCmd,
 	},
 }
 

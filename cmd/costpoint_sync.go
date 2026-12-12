@@ -83,11 +83,15 @@ func prepareCostpointSync(ctx context.Context, cmd *cli.Command, read func(strin
 }
 
 func (sync costpointSync) apply(ctx context.Context, cmd *cli.Command, warnSignedMismatch bool) error {
+	if err := sync.write(ctx, cmd, warnSignedMismatch); err != nil {
+		return fmt.Errorf("Workforce change saved. Costpoint sync failed: %w", err)
+	}
+	return nil
+}
+
+func (sync costpointSync) write(ctx context.Context, cmd *cli.Command, warnSignedMismatch bool) error {
 	if len(sync.updates) == 0 {
-		if sync.err != nil {
-			return fmt.Errorf("Workforce change saved. Costpoint sync failed: %w", sync.err)
-		}
-		return nil
+		return sync.err
 	}
 	cfg := config.FromContext(ctx)
 
@@ -109,10 +113,7 @@ func (sync costpointSync) apply(ctx context.Context, cmd *cli.Command, warnSigne
 	if err == nil || len(synced) > 0 {
 		syncErr = errors.Join(syncErr, saveCredentials())
 	}
-	if syncErr != nil {
-		return fmt.Errorf("Workforce change saved. Costpoint sync failed: %w", syncErr)
-	}
-	return nil
+	return syncErr
 }
 
 func costpointCredentials(ctx context.Context, beforePrompt func()) (func() (costpoint.Credentials, error), func() error) {

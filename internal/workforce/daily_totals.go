@@ -49,7 +49,25 @@ func (p *TimeEntries) DailyCustomerTotals(customer string, dates []string) (map[
 		return nil, errors.New("Workforce opened a different employer while reading the current hours")
 	}
 	lookup := TimeEntries{tab: tab}
-	entries, readErr := lookup.entriesByDate(dates, "totals")
+	return lookup.customerTotals(customer, dates)
+}
+
+// CustomerTotal reads one day's project hours from an open Workforce time-entries page.
+func (p *TimeEntries) CustomerTotal(customer string, date time.Time) (int, error) {
+	key := date.Format(time.DateOnly)
+	totals, err := p.customerTotals(customer, []string{key})
+	if err != nil {
+		return 0, err
+	}
+	minutes, ok := totals[key]
+	if !ok {
+		return 0, fmt.Errorf("could not verify the Workforce total for %s", key)
+	}
+	return minutes, nil
+}
+
+func (p *TimeEntries) customerTotals(customer string, dates []string) (map[string]int, error) {
+	entries, readErr := p.entriesByDate(dates, "totals")
 	customer = strings.Join(strings.Fields(customer), " ")
 	totals := make(map[string]int, len(entries))
 	for _, date := range dates {
