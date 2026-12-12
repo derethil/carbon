@@ -24,15 +24,18 @@ type TimeEntries struct {
 }
 
 type TimeEntry struct {
-	ID       string
-	Version  string
-	Date     string
-	Time     string
-	Hours    string
-	Customer string
-	Service  string
-	Notes    string
-	period   string
+	ID                   string
+	Version              string
+	Date                 string
+	Time                 string
+	Hours                string
+	Minutes              *int `json:",omitempty"`
+	Customer             string
+	CustomerColumnHidden bool `json:",omitempty"`
+	TimeOff              bool `json:",omitempty"`
+	Service              string
+	Notes                string
+	period               string
 }
 
 func (b Browser) OpenTimeEntries(ctx context.Context) (*TimeEntries, error) {
@@ -201,6 +204,7 @@ type timeEntryPage struct {
 	Entries []TimeEntry
 	Rows    int
 	More    bool
+	Problem string
 }
 
 func (p *TimeEntries) readEntries(action string) (timeEntryPage, error) {
@@ -209,13 +213,13 @@ func (p *TimeEntries) readEntries(action string) (timeEntryPage, error) {
 	read := timeEntriesScript(`
 		const list = table();
 		if (!list) return emptyMessage() ? {} : false;
-		return { Entries: rows(list, ` + strconv.Quote(action) + `).map(row => row.details), Rows: entryRowCount(list), More: !!moreButton(list) };
+		return readPage(list, ` + strconv.Quote(action) + `);
 	`)
 	page, err := chromedp.Run(ctx, chromedp.Poll[timeEntryPage](read))
 	if err != nil {
 		return timeEntryPage{}, fmt.Errorf("read Workforce time entries: %w", err)
 	}
-	return page, nil
+	return page, page.err()
 }
 
 func (p *TimeEntries) loadMoreEntries(previousRows int, action string) (timeEntryPage, error) {
@@ -240,13 +244,20 @@ func (p *TimeEntries) loadMoreEntries(previousRows int, action string) (timeEntr
 		if (!button && !finished) return false;
 		if (button && (button.disabled || button.getAttribute('aria-disabled') === 'true')) return false;
 		if (count <= ` + strconv.Itoa(previousRows) + ` && !finished) return false;
-		return { Entries: rows(list, ` + strconv.Quote(action) + `).map(row => row.details), Rows: count, More: !!button };
+		return readPage(list, ` + strconv.Quote(action) + `);
 	`)
 	page, err := chromedp.Run(ctx, chromedp.Poll[timeEntryPage](loaded))
 	if err != nil {
 		return timeEntryPage{}, fmt.Errorf("read the next page of Workforce time entries: %w", err)
 	}
-	return page, nil
+	return page, page.err()
+}
+
+func (p timeEntryPage) err() error {
+	if p.Problem != "" {
+		return errors.New(p.Problem)
+	}
+	return nil
 }
 
 func timeEntriesScript(action string) string {
@@ -276,9 +287,10 @@ func timeEntriesScript(action string) string {
 		const enabled = button => button && visible(button) && !button.disabled && button.getAttribute('aria-disabled') !== 'true';
 		const rows = (list, action) => {
 			const headers = labels(list);
+			const hasCustomerColumn = headers.includes('Customer') || headers.includes('Customer/Project');
 			const entries = [];
 			for (const [row, {entry, button}] of committedRows(list)) {
-				if (!visible(row) || row.getAttribute('aria-hidden') === 'true') continue;
+				if (action !== 'totals' && (!visible(row) || row.getAttribute('aria-hidden') === 'true')) continue;
 				const data = entry?.timeData;
 				const cell = label => text(row.cells[headers.indexOf(label)]);
 				const loggedTime = cell('Time');
@@ -287,21 +299,43 @@ func timeEntriesScript(action string) string {
 				let control = button;
 				if (action === 'edit') {
 					if (loggedTime && loggedTime !== '-' && loggedTime !== '—') continue;
-					if ((headers.includes('Customer') || headers.includes('Customer/Project')) && ['', '-', '—', 'No customer'].includes(customer)) continue;
+					if (hasCustomerColumn && ['', '-', '—', 'No customer'].includes(customer)) continue;
 					if (headers.includes('Service') && ['', '-', '—'].includes(service)) continue;
 					const edits = [...(row.cells[headers.indexOf('Action')]?.querySelectorAll('button, [role="button"], a') ?? [])]
 						.filter(el => enabled(el) && (text(el) === 'Edit' || el.getAttribute('aria-label') === 'Edit'));
 					control = edits.length === 1 ? edits[0] : null;
 				}
-				if (action && (!data?.id || data.isTimeOffEntry || !enabled(control))) continue;
+				if ((action === 'edit' || action === 'delete') && (!data?.id || data.isTimeOffEntry || !enabled(control))) continue;
 				const date = String(entry.date ?? '').slice(0, 10);
 				if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !cell('Hours')) continue;
 				entries.push({button: control, details: {
 					ID: String(data?.id ?? entry.id), Version: String(data?.meta?.version ?? ''), Date: date,
-					Time: loggedTime, Hours: cell('Hours'), Customer: customer, Service: service, Notes: cell('Notes')
+					Time: loggedTime, Hours: cell('Hours'), Customer: customer, Service: service, Notes: cell('Notes'),
+					CustomerColumnHidden: !hasCustomerColumn,
+					TimeOff: !!data?.isTimeOffEntry,
+					Minutes: Number.isInteger(entry.hours) && Number.isInteger(entry.minutes)
+						? entry.hours * 60 + entry.minutes : undefined
 				}});
 			}
 			return entries;
+		};
+		const readCompleteEntries = (list, action) => {
+			const headers = labels(list);
+			if (action === 'totals' && !headers.includes('Customer') && !headers.includes('Customer/Project')) {
+				return {Problem: 'Show the Customer column in Workforce to sync Costpoint hours'};
+			}
+			const records = [...list.querySelectorAll('tbody tr')].filter(row =>
+				row.cells.length === headers.length ||
+				!row.querySelector('[colspan] button[aria-expanded], [scope="row"][colspan]'));
+			const entries = rows(list, 'totals').map(row => row.details);
+			if (entries.length !== records.length || !entries.length) {
+				return {Problem: 'Could not read all Workforce time entries for this range'};
+			}
+			return {Entries: entries};
+		};
+		const readPage = (list, action) => {
+			const contents = action === 'totals' || action === 'review' ? readCompleteEntries(list, action) : {Entries: rows(list, action).map(row => row.details)};
+			return {...contents, Rows: entryRowCount(list), More: !!moreButton(list)};
 		};
 	` + action + `})()`
 }
