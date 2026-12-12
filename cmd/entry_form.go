@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"charm.land/huh/v2"
-	"github.com/derethil/carbon/internal/config/section"
 	"github.com/derethil/carbon/internal/workforce"
 	"github.com/urfave/cli/v3"
 )
@@ -20,9 +19,39 @@ type entryDraft struct {
 	confirmed bool
 }
 
-func readWorkforceEntry(ctx context.Context, cmd *cli.Command, options *entryOptions, defaults section.EntryConfig) (entryDraft, error) {
-	dateText, hoursText := time.Now().Format(time.DateOnly), defaults.Hours
-	var notes string
+type entryDefaults struct {
+	date, hours, notes          string
+	customer, service           string
+	customerLabel, serviceLabel string
+	editing                     bool
+}
+
+func (d entryDefaults) choiceIndex(choices []workforce.CachedChoice, value, label string) int {
+	if !d.editing {
+		return entryDefaultIndex(choices, value)
+	}
+
+	// The editor may show a short project name while the table includes its parent.
+	var byValue, byLabel []int
+	for i, choice := range choices {
+		if choice.Value == value {
+			byValue = append(byValue, i)
+			if label != value && choice.Label == label {
+				byLabel = append(byLabel, i)
+			}
+		}
+	}
+	if len(byLabel) == 1 {
+		return byLabel[0]
+	}
+	if len(byValue) == 1 {
+		return byValue[0]
+	}
+	return -1
+}
+
+func readWorkforceEntry(ctx context.Context, cmd *cli.Command, options *entryOptions, defaults entryDefaults) (entryDraft, error) {
+	dateText, hoursText, notes := defaults.date, defaults.hours, defaults.notes
 	navigation := entryNavigation{ctx: ctx}
 	dateField, err := entryDateInput(cmd, &dateText, &navigation.goingBack)
 	if err != nil {
@@ -32,29 +61,47 @@ func readWorkforceEntry(ctx context.Context, cmd *cli.Command, options *entryOpt
 	if err != nil {
 		return entryDraft{}, err
 	}
-	noteField, err := entryNoteInput(cmd, &notes, &navigation.goingBack)
+	noteField, err := entryNoteInput(cmd, &notes, &navigation.goingBack, defaults.editing)
 	if err != nil {
-		return entryDraft{}, err
-	}
-
-	if err := options.open(ctx, cmd); err != nil {
 		return entryDraft{}, err
 	}
 
 	draft := entryDraft{confirmed: cmd.Bool("yes")}
-	customerField, serviceField, err := entryChoiceFields(cmd, options, defaults, &draft, &navigation)
+	customerField := huh.NewSelect[workforce.CachedChoice]().Title("Customer").Height(9)
+	serviceField := huh.NewSelect[workforce.CachedChoice]().Title("Service").Height(9)
+	if err := options.open(ctx, cmd); err != nil {
+		return entryDraft{}, err
+	}
+	choices, err := readInitialEntryChoices(ctx, cmd, options, defaults.editing)
 	if err != nil {
 		return entryDraft{}, err
 	}
+	configureEntryChoices(cmd, options, defaults, &draft, &navigation, customerField, serviceField, choices)
+
 	var confirmation huh.Field
 	if !draft.confirmed {
 		navigation.confirmed = &draft.confirmed
-		confirmation = huh.NewConfirm().Title("Save this time entry in Workforce?").
+		question := "Save this time entry in Workforce?"
+		if defaults.editing {
+			question = "Save changes to this Workforce entry?"
+		}
+		confirmation = huh.NewConfirm().Title(question).
 			Affirmative("Save").Negative("Cancel").Inline(true).Value(&draft.confirmed)
 	}
 
 	var groups []*huh.Group
-	for _, field := range []huh.Field{dateField, hoursField, customerField, serviceField, noteField, confirmation} {
+	for _, field := range []huh.Field{dateField, hoursField} {
+		if field != nil {
+			groups = append(groups, huh.NewGroup(field))
+		}
+	}
+	if !cmd.IsSet("customer") {
+		groups = append(groups, huh.NewGroup(customerField))
+	}
+	if !cmd.IsSet("service") {
+		groups = append(groups, huh.NewGroup(serviceField))
+	}
+	for _, field := range []huh.Field{noteField, confirmation} {
 		if field != nil {
 			groups = append(groups, huh.NewGroup(field))
 		}
@@ -73,30 +120,91 @@ func readWorkforceEntry(ctx context.Context, cmd *cli.Command, options *entryOpt
 	if err != nil {
 		return entryDraft{}, err
 	}
+	if !defaults.editing {
+		notes = strings.TrimSpace(notes)
+	}
 	draft.values = workforce.EntryValues{
 		Date:     date,
 		Minutes:  minutes,
 		Customer: draft.customer.Value,
 		Service:  draft.service.Value,
-		Notes:    strings.TrimSpace(notes),
+		Notes:    notes,
 	}
 	return draft, nil
 }
 
 var refreshEntryChoice = workforce.CachedChoice{Label: "Refresh options from Workforce"}
 
-func entryChoiceFields(cmd *cli.Command, options *entryOptions, defaults section.EntryConfig, draft *entryDraft, navigation *entryNavigation) (huh.Field, huh.Field, error) {
+type initialEntryChoices struct {
+	lastCustomer, selectedCustomer  workforce.CachedChoice
+	customer, service               workforce.CachedChoice
+	customers, services             []workforce.CachedChoice
+	customersCached, servicesCached bool
+}
+
+func readInitialEntryChoices(ctx context.Context, cmd *cli.Command, options *entryOptions, editing bool) (initialEntryChoices, error) {
+	var choices initialEntryChoices
 	employer := options.live.employer
-	lastCustomer := options.cache.LastCustomer(employer)
+	if !editing {
+		choices.lastCustomer = options.cache.LastCustomer(employer)
+	}
+	list := options.cache.Customers(employer)
+	choices.customers, choices.customersCached = list.Choices, !editing && !cmd.IsSet("customer") && !list.Stale(time.Now())
+	if !choices.customersCached {
+		customers, err := options.customers(ctx, false)
+		if err != nil {
+			return choices, err
+		}
+		choices.customers = liveOptions(customers)
+		if editing {
+			for _, customer := range customers {
+				if customer.Selected {
+					if choices.selectedCustomer.Value != "" {
+						choices.selectedCustomer = workforce.CachedChoice{}
+						break
+					}
+					choices.selectedCustomer = workforce.CacheChoice(customer)
+				}
+			}
+		}
+	}
+	if !cmd.IsSet("customer") {
+		return choices, nil
+	}
+	customer, err := entryChoiceFromFlag("customer", cmd.String("customer"), choices.customers)
+	if err != nil {
+		return choices, err
+	}
+	choices.customer = customer
+	services := options.cache.Services(employer, customer)
+	if !cmd.IsSet("service") && !services.Stale(time.Now()) {
+		choices.services, choices.servicesCached = services.Choices, true
+		return choices, nil
+	}
+	live, err := options.servicesFor(ctx, customer)
+	if err != nil {
+		return choices, err
+	}
+	choices.services = liveOptions(live)
+	if cmd.IsSet("service") {
+		choices.service, err = entryChoiceFromFlag("service", cmd.String("service"), choices.services)
+	}
+	return choices, err
+}
+
+func configureEntryChoices(
+	cmd *cli.Command, options *entryOptions, defaults entryDefaults, draft *entryDraft, navigation *entryNavigation,
+	customerField, serviceField *huh.Select[workforce.CachedChoice], initial initialEntryChoices,
+) {
+	employer := options.live.employer
 	var customer, service workforce.CachedChoice
-	customerField := huh.NewSelect[workforce.CachedChoice]().Title("Customer").Height(9)
-	serviceField := huh.NewSelect[workforce.CachedChoice]().Title("Service").Height(9)
 	serviceFlag := cmd.IsSet("service")
 
-	var serviceChoices []workforce.CachedChoice
-	servicesCached := false
+	draft.customer, draft.service = initial.customer, initial.service
+	serviceChoices, servicesCached := initial.services, initial.servicesCached
 	showServices := func() {
-		setEntryChoices(serviceField, &service, serviceChoices, defaults.Service, workforce.CachedChoice{}, servicesCached)
+		index := defaults.choiceIndex(serviceChoices, defaults.service, defaults.serviceLabel)
+		setEntryChoices(serviceField, &service, serviceChoices, index, servicesCached)
 	}
 	useCustomer := func(choice workforce.CachedChoice, choices []workforce.CachedChoice, cached bool) error {
 		if serviceFlag {
@@ -128,11 +236,20 @@ func entryChoiceFields(cmd *cli.Command, options *entryOptions, defaults section
 		})
 	}
 
-	customerList := options.cache.Customers(employer)
-	customersCached := !cmd.IsSet("customer") && !customerList.Stale(time.Now())
-	customerChoices := customerList.Choices
+	customerChoices, customersCached := initial.customers, initial.customersCached
 	showCustomers := func() {
-		setEntryChoices(customerField, &customer, customerChoices, defaults.Customer, lastCustomer, customersCached)
+		index := defaults.choiceIndex(customerChoices, defaults.customer, defaults.customerLabel)
+		if defaults.editing && initial.selectedCustomer.Value == defaults.customer {
+			if selected := slices.Index(customerChoices, initial.selectedCustomer); selected >= 0 {
+				index = selected
+			}
+		}
+		if defaults.customer == "" && initial.lastCustomer.Value != "" {
+			if last := slices.Index(customerChoices, initial.lastCustomer); last >= 0 {
+				index = last
+			}
+		}
+		setEntryChoices(customerField, &customer, customerChoices, index, customersCached)
 	}
 	loadCustomers := func(refresh bool) error {
 		return navigation.load(func(ctx context.Context) ([]workforce.EntryChoice, error) {
@@ -147,24 +264,9 @@ func entryChoiceFields(cmd *cli.Command, options *entryOptions, defaults section
 		})
 	}
 
-	if !customersCached {
-		if err := loadCustomers(false); err != nil {
-			return nil, nil, err
-		}
-	}
-
-	var customerPrompt, servicePrompt huh.Field
-	if cmd.IsSet("customer") {
-		selected, err := entryChoiceFromFlag("customer", cmd.String("customer"), customerChoices)
-		if err != nil {
-			return nil, nil, err
-		}
-		if err := loadCustomer(selected); err != nil {
-			return nil, nil, err
-		}
-	} else {
+	if !cmd.IsSet("customer") {
 		showCustomers()
-		customerPrompt = customerField.Validate(navigation.validateChoice(func(choice workforce.CachedChoice) error {
+		customerField.Validate(navigation.validateChoice(func(choice workforce.CachedChoice) error {
 			if choice.Value == "" && choice != refreshEntryChoice {
 				return errors.New("choose a customer")
 			}
@@ -182,7 +284,10 @@ func entryChoiceFields(cmd *cli.Command, options *entryOptions, defaults section
 	}
 
 	if !serviceFlag {
-		servicePrompt = serviceField.Validate(navigation.validateChoice(func(choice workforce.CachedChoice) error {
+		if cmd.IsSet("customer") {
+			showServices()
+		}
+		serviceField.Validate(navigation.validateChoice(func(choice workforce.CachedChoice) error {
 			if choice.Value == "" && choice != refreshEntryChoice {
 				return errors.New("choose a service")
 			}
@@ -210,17 +315,10 @@ func entryChoiceFields(cmd *cli.Command, options *entryOptions, defaults section
 		}))
 	}
 
-	return customerPrompt, servicePrompt, nil
 }
 
-func setEntryChoices(field *huh.Select[workforce.CachedChoice], value *workforce.CachedChoice, choices []workforce.CachedChoice, preset string, lastChoice workforce.CachedChoice, cached bool) {
+func setEntryChoices(field *huh.Select[workforce.CachedChoice], value *workforce.CachedChoice, choices []workforce.CachedChoice, index int, cached bool) {
 	var options []huh.Option[workforce.CachedChoice]
-	index := entryDefaultIndex(choices, preset)
-	if preset == "" && lastChoice.Value != "" {
-		if lastIndex := slices.Index(choices, lastChoice); lastIndex >= 0 {
-			index = lastIndex
-		}
-	}
 	var selected workforce.CachedChoice
 	if index < 0 {
 		options = append(options, huh.NewOption("Choose an option", selected))

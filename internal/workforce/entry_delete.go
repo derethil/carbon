@@ -2,10 +2,8 @@ package workforce
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"time"
 
@@ -22,22 +20,14 @@ const deleteConfirmation = `
 `
 
 func (p *TimeEntries) Delete(entry TimeEntry) error {
-	found := func(entries []TimeEntry) bool {
-		return slices.ContainsFunc(entries, func(candidate TimeEntry) bool { return candidate.ID == entry.ID })
-	}
-	if _, err := p.entriesForPeriod(entry.period, found); err != nil {
+	if err := p.locateEntry(entry, "delete"); err != nil {
 		return err
 	}
-	expected, err := json.Marshal(entry)
+	match, err := matchTimeEntry(entry, "delete")
 	if err != nil {
-		return fmt.Errorf("identify Workforce time entry: %w", err)
+		return err
 	}
-	selectEntry := `
-		const expected = ` + string(expected) + `;
-		const list = table();
-		if (!list) return false;
-		const matches = rows(list, true).filter(row => row.details.ID === expected.ID);
-		if (matches.length !== 1 || !Object.keys(expected).every(key => matches[0].details[key] === expected[key])) return false;
+	selectEntry := match + `
 		const button = matches[0].button;
 		const menus = [...document.querySelectorAll('` + deleteMenu + `')].filter(visible);
 	`

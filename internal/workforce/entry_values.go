@@ -93,7 +93,7 @@ func (f *EntryForm) readValues() (rawEntryValues, error) {
 	if err != nil {
 		return rawEntryValues{}, fmt.Errorf("read the filled Workforce form: %w", err)
 	}
-	if values.Date == "" || values.Duration == "" || values.Customer == "" || values.Service == "" || values.Notes == "" {
+	if values.Date == "" || values.Duration == "" {
 		return rawEntryValues{}, errors.New("Workforce left one or more required fields empty")
 	}
 	return values, nil

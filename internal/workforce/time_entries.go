@@ -57,13 +57,21 @@ func (p *TimeEntries) Close() {
 }
 
 func (p *TimeEntries) Recent() ([]TimeEntry, error) {
+	return p.recent("delete")
+}
+
+func (p *TimeEntries) RecentEditable() ([]TimeEntry, error) {
+	return p.recent("edit")
+}
+
+func (p *TimeEntries) recent(action string) ([]TimeEntry, error) {
 	const limit = 10
-	entries, err := p.entriesForPeriod("This month", func(entries []TimeEntry) bool { return len(entries) >= limit })
+	entries, err := p.entriesForPeriod("This month", action, func(entries []TimeEntry) bool { return len(entries) >= limit })
 	if err != nil {
 		return nil, err
 	}
 	if remaining := limit - len(entries); remaining > 0 {
-		previous, err := p.entriesForPeriod("Last month", func(entries []TimeEntry) bool { return len(entries) >= remaining })
+		previous, err := p.entriesForPeriod("Last month", action, func(entries []TimeEntry) bool { return len(entries) >= remaining })
 		if err != nil {
 			return nil, err
 		}
@@ -86,7 +94,7 @@ func (p *TimeEntries) ListPeriod(last bool) ([]TimeEntry, string, error) {
 }
 
 func (p *TimeEntries) listEntries() ([]TimeEntry, error) {
-	entries, err := p.readPages(false, nil)
+	entries, err := p.readPages("", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -98,11 +106,11 @@ func sortTimeEntries(entries []TimeEntry) {
 	sort.SliceStable(entries, func(i, j int) bool { return entries[i].Date > entries[j].Date })
 }
 
-func (p *TimeEntries) entriesForPeriod(period string, enough func([]TimeEntry) bool) ([]TimeEntry, error) {
+func (p *TimeEntries) entriesForPeriod(period, action string, enough func([]TimeEntry) bool) ([]TimeEntry, error) {
 	if err := p.selectPeriod(period); err != nil {
 		return nil, err
 	}
-	entries, err := p.readPages(true, enough)
+	entries, err := p.readPages(action, enough)
 	if err != nil {
 		return nil, err
 	}
@@ -112,13 +120,13 @@ func (p *TimeEntries) entriesForPeriod(period string, enough func([]TimeEntry) b
 	return entries, nil
 }
 
-func (p *TimeEntries) readPages(deletableOnly bool, enough func([]TimeEntry) bool) ([]TimeEntry, error) {
-	page, err := p.readEntries(deletableOnly)
+func (p *TimeEntries) readPages(action string, enough func([]TimeEntry) bool) ([]TimeEntry, error) {
+	page, err := p.readEntries(action)
 	if err != nil {
 		return nil, err
 	}
 	for page.More && (enough == nil || !enough(page.Entries)) {
-		page, err = p.loadMoreEntries(page.Rows, deletableOnly)
+		page, err = p.loadMoreEntries(page.Rows, action)
 		if err != nil {
 			return nil, err
 		}
@@ -195,13 +203,13 @@ type timeEntryPage struct {
 	More    bool
 }
 
-func (p *TimeEntries) readEntries(deletableOnly bool) (timeEntryPage, error) {
+func (p *TimeEntries) readEntries(action string) (timeEntryPage, error) {
 	ctx, cancel := context.WithTimeout(p.tab, 20*time.Second)
 	defer cancel()
 	read := timeEntriesScript(`
 		const list = table();
 		if (!list) return emptyMessage() ? {} : false;
-		return { Entries: rows(list, ` + strconv.FormatBool(deletableOnly) + `).map(row => row.details), Rows: entryRowCount(list), More: !!moreButton(list) };
+		return { Entries: rows(list, ` + strconv.Quote(action) + `).map(row => row.details), Rows: entryRowCount(list), More: !!moreButton(list) };
 	`)
 	page, err := chromedp.Run(ctx, chromedp.Poll[timeEntryPage](read))
 	if err != nil {
@@ -210,7 +218,7 @@ func (p *TimeEntries) readEntries(deletableOnly bool) (timeEntryPage, error) {
 	return page, nil
 }
 
-func (p *TimeEntries) loadMoreEntries(previousRows int, deletableOnly bool) (timeEntryPage, error) {
+func (p *TimeEntries) loadMoreEntries(previousRows int, action string) (timeEntryPage, error) {
 	ctx, cancel := context.WithTimeout(p.tab, 20*time.Second)
 	defer cancel()
 	showMore := timeEntriesScript(`
@@ -232,7 +240,7 @@ func (p *TimeEntries) loadMoreEntries(previousRows int, deletableOnly bool) (tim
 		if (!button && !finished) return false;
 		if (button && (button.disabled || button.getAttribute('aria-disabled') === 'true')) return false;
 		if (count <= ` + strconv.Itoa(previousRows) + ` && !finished) return false;
-		return { Entries: rows(list, ` + strconv.FormatBool(deletableOnly) + `).map(row => row.details), Rows: count, More: !!button };
+		return { Entries: rows(list, ` + strconv.Quote(action) + `).map(row => row.details), Rows: count, More: !!button };
 	`)
 	page, err := chromedp.Run(ctx, chromedp.Poll[timeEntryPage](loaded))
 	if err != nil {
@@ -265,21 +273,32 @@ func timeEntriesScript(action string) string {
 			window.carbonPreviousTimeList = dateInput().value === dates ? null : (table() ?? emptyMessage());
 		};
 	` + committedTimeRows + `
-		const rows = (list, deletableOnly) => {
+		const enabled = button => button && visible(button) && !button.disabled && button.getAttribute('aria-disabled') !== 'true';
+		const rows = (list, action) => {
 			const headers = labels(list);
 			const entries = [];
 			for (const [row, {entry, button}] of committedRows(list)) {
 				if (!visible(row) || row.getAttribute('aria-hidden') === 'true') continue;
 				const data = entry?.timeData;
-				if (deletableOnly && (!data?.id || data.isTimeOffEntry || !button || !visible(button) ||
-					button.disabled || button.getAttribute('aria-disabled') === 'true')) continue;
 				const cell = label => text(row.cells[headers.indexOf(label)]);
+				const loggedTime = cell('Time');
+				const customer = cell('Customer') || cell('Customer/Project');
+				const service = cell('Service');
+				let control = button;
+				if (action === 'edit') {
+					if (loggedTime && loggedTime !== '-' && loggedTime !== '—') continue;
+					if ((headers.includes('Customer') || headers.includes('Customer/Project')) && ['', '-', '—', 'No customer'].includes(customer)) continue;
+					if (headers.includes('Service') && ['', '-', '—'].includes(service)) continue;
+					const edits = [...(row.cells[headers.indexOf('Action')]?.querySelectorAll('button, [role="button"], a') ?? [])]
+						.filter(el => enabled(el) && (text(el) === 'Edit' || el.getAttribute('aria-label') === 'Edit'));
+					control = edits.length === 1 ? edits[0] : null;
+				}
+				if (action && (!data?.id || data.isTimeOffEntry || !enabled(control))) continue;
 				const date = String(entry.date ?? '').slice(0, 10);
 				if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !cell('Hours')) continue;
-				entries.push({button, details: {
+				entries.push({button: control, details: {
 					ID: String(data?.id ?? entry.id), Version: String(data?.meta?.version ?? ''), Date: date,
-					Time: cell('Time'), Hours: cell('Hours'), Customer: cell('Customer') || cell('Customer/Project'),
-					Service: cell('Service'), Notes: cell('Notes')
+					Time: loggedTime, Hours: cell('Hours'), Customer: customer, Service: service, Notes: cell('Notes')
 				}});
 			}
 			return entries;

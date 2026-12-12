@@ -27,9 +27,9 @@ func entryInput[T any](cmd *cli.Command, flag, title string, value *string, goin
 	return huh.NewInput().Key(flag).Title(title).Value(value).Validate(validateEntryField(goingBack, validate)), nil
 }
 
-func entryNoteInput(cmd *cli.Command, note *string, goingBack *bool) (huh.Field, error) {
+func entryNoteInput(cmd *cli.Command, note *string, goingBack *bool, optional bool) (huh.Field, error) {
 	validate := func(input string) error {
-		if strings.TrimSpace(input) == "" {
+		if !optional && strings.TrimSpace(input) == "" {
 			return errors.New("enter a note")
 		}
 		return nil

@@ -10,16 +10,18 @@ import (
 )
 
 type EntryChoice struct {
-	Label string
-	Value string
-	ID    string
+	Label    string
+	Value    string
+	ID       string
+	Selected bool
 }
 
 const describeEntryChoice = `option => {
   const main = option.querySelector('[class*="CustomerDropdown__MainLabel"]');
   const details = option.querySelector('[class*="CustomerDropdown__SubLabel"]')?.innerText.trim();
   const value = (main ?? option).innerText.trim();
-  return { ID: option.id, Value: value, Label: details ? value + ' (' + details + ')' : value };
+  return { ID: option.id, Value: value, Label: details ? value + ' (' + details + ')' : value,
+    Selected: option.getAttribute('aria-selected') === 'true' };
 }`
 
 func (f *EntryForm) Customers(ctx context.Context) ([]EntryChoice, error) {

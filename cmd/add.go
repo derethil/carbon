@@ -37,18 +37,20 @@ func saveWorkforceEntry(ctx context.Context, cmd *cli.Command) error {
 	defer cancel()
 
 	cfg := config.FromContext(ctx)
-	cache, err := workforce.ReadOptionCache(config.CacheDir, cfg.Workforce.Profile)
+	cache, err := readEntryOptionCache(ctx, cmd)
 	if err != nil {
-		if cache == nil {
-			return err
-		}
-		fmt.Fprintln(cmd.ErrWriter, err)
+		return err
 	}
 	options := startEntryOptions(ctx, workforce.FromConfig(cfg), cache)
 	defer options.Close()
 	defer options.saveCache(cmd)
 
-	draft, err := readWorkforceEntry(ctx, cmd, options, cfg.Entry)
+	draft, err := readWorkforceEntry(ctx, cmd, options, entryDefaults{
+		date:     time.Now().Format(time.DateOnly),
+		hours:    cfg.Entry.Hours,
+		customer: cfg.Entry.Customer,
+		service:  cfg.Entry.Service,
+	})
 	if err != nil {
 		return err
 	}
@@ -56,25 +58,13 @@ func saveWorkforceEntry(ctx context.Context, cmd *cli.Command) error {
 		fmt.Fprintln(cmd.Writer, "Time entry canceled.")
 		return nil
 	}
-	services, err := options.servicesFor(ctx, draft.customer)
-	if err != nil {
-		return err
-	}
-	service, found := findLiveChoice(services, draft.service)
-	if !found {
-		return fmt.Errorf("service %q is no longer in the Workforce list for %q", draft.service.Label, draft.customer.Label)
-	}
-	form := options.live.form
-	if err := form.SelectService(ctx, service); err != nil {
-		return err
-	}
-	values, err := form.Fill(draft.values)
+	values, err := fillWorkforceEntry(ctx, options, draft)
 	if err != nil {
 		return err
 	}
 
 	stop := cliutil.StartProgress(cmd.Writer, "Saving Workforce time entry")
-	err = form.Save()
+	err = options.live.form.Save()
 	stop()
 	if err != nil {
 		return err
@@ -82,4 +72,20 @@ func saveWorkforceEntry(ctx context.Context, cmd *cli.Command) error {
 	cache.RecordLastCustomer(options.live.employer, draft.customer, time.Now())
 	fmt.Fprintf(cmd.Writer, "Saved %s for %s in Workforce.\n", formatEntryMinutes(values.Minutes), values.Date.Format(time.DateOnly))
 	return nil
+}
+
+func fillWorkforceEntry(ctx context.Context, options *entryOptions, draft entryDraft) (workforce.EntryValues, error) {
+	services, err := options.servicesFor(ctx, draft.customer)
+	if err != nil {
+		return workforce.EntryValues{}, err
+	}
+	service, found := findLiveChoice(services, draft.service)
+	if !found {
+		return workforce.EntryValues{}, fmt.Errorf("service %q is no longer in the Workforce list for %q", draft.service.Label, draft.customer.Label)
+	}
+	form := options.live.form
+	if err := form.SelectService(ctx, service); err != nil {
+		return workforce.EntryValues{}, err
+	}
+	return form.Fill(draft.values)
 }

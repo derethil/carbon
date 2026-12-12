@@ -8,9 +8,21 @@ import (
 	"time"
 
 	"github.com/derethil/carbon/internal/cliutil"
+	"github.com/derethil/carbon/internal/config"
 	"github.com/derethil/carbon/internal/workforce"
 	"github.com/urfave/cli/v3"
 )
+
+func readEntryOptionCache(ctx context.Context, cmd *cli.Command) (*workforce.OptionCache, error) {
+	cache, err := workforce.ReadOptionCache(config.CacheDir, config.FromContext(ctx).Workforce.Profile)
+	if err != nil {
+		if cache == nil {
+			return nil, err
+		}
+		fmt.Fprintln(cmd.ErrWriter, err)
+	}
+	return cache, nil
+}
 
 type entryLookup struct {
 	form      *workforce.EntryForm

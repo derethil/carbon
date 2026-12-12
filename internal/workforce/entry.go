@@ -18,7 +18,7 @@ const (
 	addTimeButton     = `button[id^="ids-ts-dropdown-button-anchor"]:not(:disabled)`
 	singleEntryOption = `//*[@role="option" and normalize-space(.)="Single time entry"]`
 	entryForm         = `[role="dialog"]:has(input[aria-label="Duration (hh:mm)"])`
-	customerField     = entryForm + ` input[aria-label="Customer *"]`
+	customerField     = entryForm + ` input:is([aria-label="Customer *"], [aria-label="Customer"])`
 	serviceField      = entryForm + ` input[aria-label="Service *"]`
 	dateField         = entryForm + ` input[id^="IDSDatePickerInput"]`
 	durationField     = entryForm + ` input[aria-label="Duration (hh:mm)"]`
@@ -28,6 +28,7 @@ const (
 type EntryForm struct {
 	tab      context.Context
 	closeTab func()
+	original *TimeEntry
 }
 
 func (b Browser) OpenTimeEntry(ctx context.Context) (*EntryForm, error) {
@@ -50,7 +51,9 @@ func (b Browser) OpenTimeEntry(ctx context.Context) (*EntryForm, error) {
 }
 
 func (f *EntryForm) Close() {
-	f.closeTab()
+	if f.closeTab != nil {
+		f.closeTab()
+	}
 }
 
 func (f *EntryForm) Employer() (string, error) {
@@ -93,13 +96,14 @@ func setEntryInput(ctx context.Context, selector, text string) error {
 	if err := focusEntryInput(ctx, selector, true); err != nil {
 		return err
 	}
-	if err := chromedp.Do(ctx, chromedp.Func(func(ctx context.Context, target *chromedp.Target) error {
+	change := chromedp.Func(func(ctx context.Context, target *chromedp.Target) error {
 		_, err := cdp.Call(ctx, target, input.InsertText, input.InsertTextParams{Text: text})
 		return err
-	}), chromedp.KeyEvent(kb.Tab)); err != nil {
-		return err
+	})
+	if text == "" {
+		return chromedp.Do(ctx, chromedp.KeyEvent(kb.Backspace), chromedp.KeyEvent(kb.Tab))
 	}
-	return nil
+	return chromedp.Do(ctx, change, chromedp.KeyEvent(kb.Tab))
 }
 
 func focusEntryInput(ctx context.Context, selector string, selectText bool) error {

@@ -32,6 +32,19 @@ func (f *EntryForm) Save() error {
 	if err := chromedp.Do(ready, chromedp.WaitVisible(button)); err != nil {
 		return fmt.Errorf("find an enabled Workforce Save button: %w", err)
 	}
+	if f.original != nil {
+		match, err := matchTimeEntry(*f.original, "")
+		if err != nil {
+			return err
+		}
+		current, err := chromedp.Run(ready, chromedp.Evaluate[bool](timeEntriesScript(match+`return true;`)))
+		if err != nil {
+			return fmt.Errorf("verify the original Workforce entry before saving: %w", err)
+		}
+		if !current {
+			return errors.New("the original Workforce entry changed while it was being edited. Choose the entry again")
+		}
+	}
 
 	ctx, cancel := context.WithTimeout(f.tab, 20*time.Second)
 	defer cancel()
