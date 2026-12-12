@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -67,31 +66,15 @@ func deleteWorkforceEntry(ctx context.Context, cmd *cli.Command) error {
 
 func confirmWorkforceDeletion(ctx context.Context, entries []workforce.TimeEntry) (workforce.TimeEntry, bool, error) {
 	var selected workforce.TimeEntry
-	choices := make([]huh.Option[workforce.TimeEntry], 0, len(entries)+1)
-	choices = append(choices, huh.NewOption("Choose an option", selected))
-	for _, entry := range entries {
-		label := timeEntryLabel(entry)
-		if entry.Notes != "" {
-			label += "\n" + timeEntryNoteStyle.Render(entry.Notes)
-		}
-		choices = append(choices, huh.NewOption(label, entry))
-	}
-
-	const pickerHeight = 17
-	_, height, _ := term.GetSize(os.Stdout.Fd())
-	if height > 0 {
-		height = min(pickerHeight, max(1, height-3))
-	} else {
-		height = pickerHeight
-	}
+	height := timeEntryPickerHeight()
 	confirmed := false
 	navigation := entryNavigation{ctx: ctx, confirmed: &confirmed}
 	confirmation := huh.NewConfirm().Title("Delete this time entry?").
 		Affirmative("Delete").Negative("Cancel").Value(&confirmed)
-	picker := huh.NewSelect[workforce.TimeEntry]().Title("Time entry to delete").Options(choices...).Value(&selected).Height(height).
+	picker := timeEntryPicker("Time entry to delete", entries, &selected, height).
 		Validate(validateEntryField(&navigation.goingBack, func(entry workforce.TimeEntry) error {
 			if entry.ID == "" {
-				return errors.New("choose a time entry")
+				return errTimeEntryRequired
 			}
 			confirmation.Description(deleteConfirmationDetails(entry, height))
 			return nil
