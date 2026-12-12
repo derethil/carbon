@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -69,15 +70,37 @@ func readWorkforceEntry(ctx context.Context, cmd *cli.Command, options *entryOpt
 	draft := entryDraft{confirmed: cmd.Bool("yes")}
 	customerField := huh.NewSelect[workforce.CachedChoice]().Title("Customer").Height(9)
 	serviceField := huh.NewSelect[workforce.CachedChoice]().Title("Service").Height(9)
-	if err := options.open(ctx, cmd); err != nil {
-		return entryDraft{}, err
+	prepare := func(ctx context.Context) (func(), error) {
+		choices, err := readInitialEntryChoices(ctx, cmd, options, defaults.editing)
+		if err != nil {
+			return nil, err
+		}
+		return func() {
+			configureEntryChoices(cmd, options, defaults, &draft, &navigation, customerField, serviceField, choices)
+		}, nil
 	}
-	choices, err := readInitialEntryChoices(ctx, cmd, options, defaults.editing)
-	if err != nil {
-		return entryDraft{}, err
-	}
-	configureEntryChoices(cmd, options, defaults, &draft, &navigation, customerField, serviceField, choices)
 
+	var loading *huh.Group
+	if options.live == nil && os.Getenv("TERM") != "dumb" && (dateField != nil || hoursField != nil) {
+		preparation := &entryPreparation{
+			field: huh.NewNote().Title("Loading Workforce options…"),
+			read:  prepare,
+			signIn: func() error {
+				return options.signIn(ctx, cmd)
+			},
+		}
+		navigation.preparation = preparation
+		loading = huh.NewGroup(preparation.field).WithHideFunc(func() bool { return preparation.ready })
+	} else {
+		if err := options.open(ctx, cmd); err != nil {
+			return entryDraft{}, err
+		}
+		apply, err := prepare(ctx)
+		if err != nil {
+			return entryDraft{}, err
+		}
+		apply()
+	}
 	var confirmation huh.Field
 	if !draft.confirmed {
 		navigation.confirmed = &draft.confirmed
@@ -94,6 +117,9 @@ func readWorkforceEntry(ctx context.Context, cmd *cli.Command, options *entryOpt
 		if field != nil {
 			groups = append(groups, huh.NewGroup(field))
 		}
+	}
+	if loading != nil {
+		groups = append(groups, loading)
 	}
 	if !cmd.IsSet("customer") {
 		groups = append(groups, huh.NewGroup(customerField))
@@ -144,6 +170,9 @@ type initialEntryChoices struct {
 
 func readInitialEntryChoices(ctx context.Context, cmd *cli.Command, options *entryOptions, editing bool) (initialEntryChoices, error) {
 	var choices initialEntryChoices
+	if err := options.wait(ctx); err != nil {
+		return choices, err
+	}
 	employer := options.live.employer
 	if !editing {
 		choices.lastCustomer = options.cache.LastCustomer(employer)

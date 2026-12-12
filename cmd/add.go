@@ -33,9 +33,6 @@ var addCmd = &cli.Command{
 }
 
 func saveWorkforceEntry(ctx context.Context, cmd *cli.Command) error {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
 	cfg := config.FromContext(ctx)
 	cache, err := readEntryOptionCache(ctx, cmd)
 	if err != nil {

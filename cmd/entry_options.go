@@ -35,14 +35,18 @@ type entryOptions struct {
 	browser      workforce.Browser
 	cache        *workforce.OptionCache
 	pending      <-chan entryLookup
+	stop         func()
 	live         *entryLookup
 	cacheChanged bool
 }
 
 func startEntryOptions(ctx context.Context, browser workforce.Browser, cache *workforce.OptionCache) *entryOptions {
+	ctx, cancel := context.WithCancel(ctx)
 	pending := make(chan entryLookup)
+	done := make(chan struct{})
 	refreshCustomers := cache.Customers(cache.LastEmployer()).Stale(time.Now())
 	go func() {
+		defer close(done)
 		result := loadEntryOptions(ctx, browser, refreshCustomers)
 		select {
 		case pending <- result:
@@ -52,7 +56,11 @@ func startEntryOptions(ctx context.Context, browser workforce.Browser, cache *wo
 			}
 		}
 	}()
-	return &entryOptions{browser: browser, cache: cache, pending: pending}
+	stop := func() {
+		cancel()
+		<-done
+	}
+	return &entryOptions{browser: browser, cache: cache, pending: pending, stop: stop}
 }
 
 func loadEntryOptions(ctx context.Context, browser workforce.Browser, refreshCustomers bool) entryLookup {
@@ -77,39 +85,49 @@ func (o *entryOptions) Close() {
 	if o.live != nil {
 		o.live.form.Close()
 	}
+	if o.stop != nil {
+		o.stop()
+	}
 }
 
 func (o *entryOptions) open(ctx context.Context, cmd *cli.Command) error {
-	if o.live == nil {
-		stop := cliutil.StartProgress(cmd.Writer, "Opening Workforce time entry")
-		var result entryLookup
-		select {
-		case result = <-o.pending:
-		case <-ctx.Done():
-			stop()
-			return ctx.Err()
-		}
-		stop()
-		if errors.Is(result.err, workforce.ErrSignInRequired) {
-			if err := signInForTimeEntries(ctx, cmd, o.browser); err != nil {
-				return err
-			}
-			form, err := o.browser.OpenTimeEntry(ctx)
-			if err != nil {
-				return err
-			}
-			employer, err := form.Employer()
-			if err != nil {
-				form.Close()
-				return err
-			}
-			result = entryLookup{form: form, employer: employer}
-		}
+	if o.live != nil {
+		return nil
+	}
+	stop := cliutil.StartProgress(cmd.Writer, "Opening Workforce time entry")
+	err := o.wait(ctx)
+	stop()
+	if errors.Is(err, workforce.ErrSignInRequired) {
+		return o.signIn(ctx, cmd)
+	}
+	return err
+}
+
+func (o *entryOptions) wait(ctx context.Context) error {
+	if o.live != nil {
+		return nil
+	}
+	select {
+	case result := <-o.pending:
 		if result.err != nil {
 			return result.err
 		}
 		o.live = &result
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
+}
+
+func (o *entryOptions) signIn(ctx context.Context, cmd *cli.Command) error {
+	if err := signInForTimeEntries(ctx, cmd, o.browser); err != nil {
+		return err
+	}
+	result := loadEntryOptions(ctx, o.browser, false)
+	if result.err != nil {
+		return result.err
+	}
+	o.live = &result
 	return nil
 }
 
