@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/term"
 	"github.com/derethil/carbon/internal/cliutil"
+	"github.com/derethil/carbon/internal/config"
 	"github.com/derethil/carbon/internal/workforce"
 	"github.com/urfave/cli/v3"
 )
@@ -54,6 +55,16 @@ func deleteWorkforceEntry(ctx context.Context, cmd *cli.Command) error {
 		return nil
 	}
 
+	matched, syncErr := matchesPreviousCostpointCustomer(config.FromContext(ctx).Costpoint.WorkforceCustomer, entry)
+	sync := costpointSync{err: syncErr}
+	if matched {
+		minutes, err := entry.Duration()
+		if err != nil {
+			sync.err = fmt.Errorf("read the deleted Workforce entry's duration: %w", err)
+		} else {
+			sync = prepareCostpointSync(ctx, cmd, page.DailyCustomerTotals, customerHoursChange{date: entry.Date, before: minutes})
+		}
+	}
 	stop = cliutil.StartProgress(cmd.Writer, "Deleting Workforce time entry")
 	err = page.Delete(entry)
 	stop()
@@ -61,7 +72,7 @@ func deleteWorkforceEntry(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 	fmt.Fprintf(cmd.Writer, "Deleted %s from Workforce.\n", timeEntryLabel(entry))
-	return nil
+	return sync.apply(ctx, cmd, false)
 }
 
 func confirmWorkforceDeletion(ctx context.Context, entries []workforce.TimeEntry) (workforce.TimeEntry, bool, error) {

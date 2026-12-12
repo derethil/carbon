@@ -7,6 +7,7 @@ import (
 
 	"charm.land/huh/v2"
 	"github.com/derethil/carbon/internal/cliutil"
+	"github.com/derethil/carbon/internal/config"
 	"github.com/derethil/carbon/internal/workforce"
 	"github.com/urfave/cli/v3"
 )
@@ -94,12 +95,30 @@ func editWorkforceEntry(ctx context.Context, cmd *cli.Command) error {
 	if err != nil {
 		return err
 	}
+	date := values.Date.Format(time.DateOnly)
+	customer := config.FromContext(ctx).Costpoint.WorkforceCustomer
+	matched, syncErr := matchesPreviousCostpointCustomer(customer, selected)
+	sync := costpointSync{err: syncErr}
+	if syncErr == nil {
+		var before, after int
+		if matched {
+			before = existing.Minutes
+		}
+		if matchesCostpointCustomer(customer, draft.customer.Label) {
+			after = values.Minutes
+		}
+		changes := []customerHoursChange{{date: date, before: before, after: after}}
+		if selected.Date != date {
+			changes = []customerHoursChange{{date: selected.Date, before: before}, {date: date, after: after}}
+		}
+		sync = prepareCostpointSync(ctx, cmd, page.DailyCustomerTotals, changes...)
+	}
 	stop = cliutil.StartProgress(cmd.Writer, "Updating Workforce time entry")
 	err = form.Save()
 	stop()
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(cmd.Writer, "Updated %s for %s in Workforce.\n", formatEntryMinutes(values.Minutes), values.Date.Format(time.DateOnly))
-	return nil
+	fmt.Fprintf(cmd.Writer, "Updated %s for %s in Workforce.\n", formatEntryMinutes(values.Minutes), date)
+	return sync.apply(ctx, cmd, false)
 }

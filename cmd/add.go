@@ -60,6 +60,11 @@ func saveWorkforceEntry(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 
+	date := values.Date.Format(time.DateOnly)
+	var sync costpointSync
+	if matchesCostpointCustomer(cfg.Costpoint.WorkforceCustomer, draft.customer.Label) {
+		sync = prepareCostpointSync(ctx, cmd, options.live.form.DailyCustomerTotals, customerHoursChange{date: date, after: values.Minutes})
+	}
 	stop := cliutil.StartProgress(cmd.Writer, "Saving Workforce time entry")
 	err = options.live.form.Save()
 	stop()
@@ -67,8 +72,8 @@ func saveWorkforceEntry(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 	cache.RecordLastCustomer(options.live.employer, draft.customer, time.Now())
-	fmt.Fprintf(cmd.Writer, "Saved %s for %s in Workforce.\n", formatEntryMinutes(values.Minutes), values.Date.Format(time.DateOnly))
-	return nil
+	fmt.Fprintf(cmd.Writer, "Saved %s for %s in Workforce.\n", formatEntryMinutes(values.Minutes), date)
+	return sync.apply(ctx, cmd, true)
 }
 
 func fillWorkforceEntry(ctx context.Context, options *entryOptions, draft entryDraft) (workforce.EntryValues, error) {
