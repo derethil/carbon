@@ -113,15 +113,7 @@ func loginCostpoint(ctx context.Context, cmd *cli.Command, cfg config.Config) er
 		var err error
 		login, err = credentials.LoadCostpoint(replace, func(key string) (string, error) {
 			stop()
-			if key == credentials.CostpointUsername {
-				return cliutil.PromptForInput(ctx, "Costpoint username")
-			}
-			return cliutil.PromptForHiddenInput(ctx, "Costpoint password", func(value string) error {
-				if value == "" {
-					return errors.New("enter your Costpoint password")
-				}
-				return nil
-			})
+			return promptForCostpointCredential(ctx, key)
 		})
 		if err == nil {
 			stop()
@@ -152,6 +144,18 @@ func loginCostpoint(ctx context.Context, cmd *cli.Command, cfg config.Config) er
 	}
 	fmt.Fprintln(cmd.Writer, "Signed in to Costpoint.")
 	return nil
+}
+
+func promptForCostpointCredential(ctx context.Context, key string) (string, error) {
+	if key == credentials.CostpointUsername {
+		return cliutil.PromptForInput(ctx, "Costpoint username")
+	}
+	return cliutil.PromptForHiddenInput(ctx, "Costpoint password", func(value string) error {
+		if value == "" {
+			return errors.New("enter your Costpoint password")
+		}
+		return nil
+	})
 }
 
 func runWorkforceLogin(ctx context.Context, browser workforce.Browser, options workforce.SignInOptions, askCredential func(string) (string, error), replace bool) error {

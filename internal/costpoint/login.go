@@ -87,8 +87,16 @@ func (b Browser) Authenticate(ctx context.Context, options SignInOptions) (bool,
 	}
 	defer closeTab()
 
+	verified, err := b.signIn(tab, options)
+	if err != nil {
+		return false, err
+	}
+	return verified, finishLogin(tab)
+}
+
+func (b Browser) signIn(tab context.Context, options SignInOptions) (bool, error) {
 	navigate, cancel := context.WithTimeout(tab, 30*time.Second)
-	err = chromedp.Do(navigate, chromedp.Navigate(b.url))
+	err := chromedp.Do(navigate, chromedp.Navigate(b.url))
 	cancel()
 	if err != nil {
 		return false, fmt.Errorf("open Costpoint sign-in: %w", err)
@@ -98,7 +106,7 @@ func (b Browser) Authenticate(ctx context.Context, options SignInOptions) (bool,
 		if _, err := waitForLoginStep(tab, b.origin, 5*time.Minute, loginSetup, loginForm, loginRejected, loginPrompt); err != nil {
 			return false, fmt.Errorf("complete sign-in in Chromium: %w", err)
 		}
-		return false, finishLogin(tab)
+		return false, nil
 	}
 
 	step, err := waitForLoginStep(tab, b.origin, 30*time.Second)
@@ -113,7 +121,7 @@ func (b Browser) Authenticate(ctx context.Context, options SignInOptions) (bool,
 	}
 	switch step {
 	case authenticated:
-		return false, finishLogin(tab)
+		return false, nil
 	case loginRejected:
 		return false, errors.New("Costpoint reported a sign-in error. Use --visible to inspect it")
 	case loginPrompt:
@@ -138,7 +146,7 @@ func (b Browser) Authenticate(ctx context.Context, options SignInOptions) (bool,
 	case loginPrompt:
 		return false, errors.New("Costpoint needs an interactive sign-in step. Use --visible")
 	}
-	return true, finishLogin(tab)
+	return true, nil
 }
 
 func loginURL(configured string) (*url.URL, error) {
