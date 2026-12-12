@@ -3,10 +3,8 @@ package workforce
 import (
 	"context"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
-	"time"
 
 	"github.com/chromedp/chromedp"
 	"github.com/derethil/carbon/internal/config"
@@ -26,34 +24,6 @@ func FromConfig(cfg config.Config) Browser {
 		profile:            cfg.Workforce.Profile,
 		verificationMethod: cfg.Workforce.VerificationMethod,
 	}
-}
-
-func (b Browser) Probe(ctx context.Context) (string, error) {
-	tab, closeTab, err := b.open(ctx, false)
-	if err != nil {
-		return "", err
-	}
-	defer closeTab()
-	probe, cancelProbe := context.WithTimeout(tab, 30*time.Second)
-	defer cancelProbe()
-
-	if err := chromedp.Do(probe,
-		chromedp.Navigate(TimeURL),
-		chromedp.WaitReady("body"),
-	); err != nil {
-		return "", fmt.Errorf("open Workforce in headless Chromium: %w", err)
-	}
-	location, err := chromedp.Run(probe, chromedp.Location())
-	if err != nil {
-		return "", fmt.Errorf("read Workforce page location: %w", err)
-	}
-
-	// Redirect queries and fragments can contain authentication state.
-	page, err := url.Parse(location)
-	if err != nil {
-		return "", fmt.Errorf("Chromium returned an invalid page URL")
-	}
-	return page.Scheme + "://" + page.Host + page.EscapedPath(), nil
 }
 
 func (b Browser) open(ctx context.Context, visible bool) (context.Context, func(), error) {
