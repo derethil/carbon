@@ -23,6 +23,10 @@ func (f *EntryForm) DailyCustomerTotals(customer string, dates []string) (map[st
 	return entries.DailyCustomerTotals(customer, dates)
 }
 
+func (f *EntryForm) CustomerTotal(customer string, date time.Time) (int, error) {
+	return customerTotal(customer, date, f.DailyCustomerTotals)
+}
+
 // DailyCustomerTotals reads fresh Workforce entries before the confirmed change is sent.
 func (p *TimeEntries) DailyCustomerTotals(customer string, dates []string) (map[string]int, error) {
 	// Keep the pending form or selected entry open while loading fresh totals.
@@ -54,8 +58,12 @@ func (p *TimeEntries) DailyCustomerTotals(customer string, dates []string) (map[
 
 // CustomerTotal reads one day's project hours from an open Workforce time-entries page.
 func (p *TimeEntries) CustomerTotal(customer string, date time.Time) (int, error) {
+	return customerTotal(customer, date, p.customerTotals)
+}
+
+func customerTotal(customer string, date time.Time, read func(string, []string) (map[string]int, error)) (int, error) {
 	key := date.Format(time.DateOnly)
-	totals, err := p.customerTotals(customer, []string{key})
+	totals, err := read(customer, []string{key})
 	if err != nil {
 		return 0, err
 	}

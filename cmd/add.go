@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/derethil/carbon/internal/cliutil"
@@ -20,12 +21,14 @@ var addCmd = &cli.Command{
 		&cli.StringFlag{Name: "customer", Aliases: []string{"C"}, Usage: "Workforce customer name"},
 		&cli.StringFlag{Name: "service", Aliases: []string{"s"}, Usage: "Workforce service name"},
 		&cli.StringFlag{Name: "note", Aliases: []string{"n"}, Usage: "Notes for the time entry"},
-		&cli.BoolFlag{Name: "yes", Aliases: []string{"y"}, Usage: "Skip save confirmation and the Thursday review prompt"},
+		&cli.BoolFlag{Name: "yes", Aliases: []string{"y"}, Usage: "Skip save and sync confirmations and the Thursday review prompt"},
 	},
 	Action: func(ctx context.Context, cmd *cli.Command) error {
 		saved, err := saveWorkforceEntry(ctx, cmd)
 		if cliutil.IsUserAbort(err) {
-			fmt.Fprintln(cmd.Writer, "Time entry canceled.")
+			if !saved {
+				fmt.Fprintln(cmd.Writer, "Time entry canceled.")
+			}
 			return nil
 		}
 		if err != nil || !saved {
@@ -63,11 +66,6 @@ func saveWorkforceEntry(ctx context.Context, cmd *cli.Command) (bool, error) {
 		return false, err
 	}
 
-	date := values.Date.Format(time.DateOnly)
-	var sync costpointSync
-	if matchesCostpointCustomer(cfg.Costpoint.WorkforceCustomer, draft.customer.Label) {
-		sync = prepareCostpointSync(ctx, cmd, options.live.form.DailyCustomerTotals, customerHoursChange{date: date, after: values.Minutes})
-	}
 	stop := cliutil.StartProgress(cmd.Writer, "Saving Workforce time entry")
 	err = options.live.form.Save()
 	stop()
@@ -75,8 +73,18 @@ func saveWorkforceEntry(ctx context.Context, cmd *cli.Command) (bool, error) {
 		return false, err
 	}
 	cache.RecordLastCustomer(options.live.employer, draft.customer, time.Now())
-	fmt.Fprintf(cmd.Writer, "Saved %s for %s in Workforce.\n", formatEntryMinutes(values.Minutes), date)
-	return true, sync.apply(ctx, cmd, true)
+	fmt.Fprintf(cmd.Writer, "Saved %s for %s in Workforce.\n", formatEntryMinutes(values.Minutes), values.Date.Format(time.DateOnly))
+	if strings.TrimSpace(cfg.Costpoint.URL) != "" && matchesCostpointCustomer(cfg.Costpoint.WorkforceCustomer, draft.customer.Label) {
+		err := reconcileCostpointDate(ctx, cmd, values.Date, func(customer string, date time.Time) (int, error) {
+			stop := cliutil.StartProgress(cmd.Writer, "Reading the current Workforce total")
+			defer stop()
+			return options.live.form.CustomerTotal(customer, date)
+		}, true)
+		if err != nil {
+			return true, fmt.Errorf("Workforce entry saved. Costpoint sync: %w", err)
+		}
+	}
+	return true, nil
 }
 
 func fillWorkforceEntry(ctx context.Context, options *entryOptions, draft entryDraft) (workforce.EntryValues, error) {
