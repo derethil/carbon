@@ -53,7 +53,7 @@ func (r *TimesheetReview) Close() {
 const reviewGrid = timesheetElements + timesheetColumns + timesheetSaveControl + `
 	const readSheet = (confirming = false) => {
 		if (!visible(grid) || !period?.value || !status?.innerText.trim()) return 'Costpoint timesheet is unavailable';
-		if (confirming ? canSave : !cleanSheet()) return 'Costpoint timesheet has unsaved changes or an open dialog';
+		if (confirming ? hasUnsavedChanges : !cleanSheet()) return 'Costpoint timesheet has unsaved changes or an open dialog';
 		const days = dayColumns();
 		if (project < 0 || !days.length) return 'Costpoint timesheet dates or projects are unavailable';
 		const lines = [];

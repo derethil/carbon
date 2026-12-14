@@ -92,10 +92,18 @@ const timesheetHourCell = timesheetColumns + `
 `
 
 const timesheetSaveControl = `
-	const save = document.getElementById('svBttn');
-	const canSave = visible(save) && save.title === 'Save (F5)' &&
-		save.getAttribute('dis') !== '1' && save.getAttribute('aria-disabled') !== 'true';
-	const cleanSheet = () => save?.title === 'Save (F5)' && !canSave && !busy() && !dialog();
+	const saveControls = [
+		['svBttn', 'Save (F5)'],
+		['svCntBttn', 'Save & Continue (F6)'],
+	].flatMap(([id, title]) => {
+		const button = document.getElementById(id);
+		return button?.title === title ? [button] : [];
+	});
+	const enabledSaves = saveControls.filter(button => !button.disabled &&
+		button.getAttribute('dis') !== '1' && button.getAttribute('aria-disabled') !== 'true');
+	const hasUnsavedChanges = enabledSaves.length > 0;
+	const saveButton = enabledSaves.find(visible);
+	const cleanSheet = () => saveControls.length > 0 && !hasUnsavedChanges && !busy() && !dialog();
 `
 
 type hourTarget struct {
@@ -209,8 +217,8 @@ func (b Browser) setHours(tab context.Context, target hourTarget, hours string) 
 	}
 
 	submit := b.hourScript(target, "false", match+timesheetSaveControl+`
-		if (!sameCell || dialog() || busy() || !canSave || Number(state.Hours) !== `+hours+`) return false;
-		save.click();
+		if (!sameCell || dialog() || busy() || !saveButton || Number(state.Hours) !== `+hours+`) return false;
+		saveButton.click();
 		return true;
 	`)
 	if _, err := chromedp.Run(ctx, chromedp.Poll[bool](submit)); err != nil {
@@ -219,7 +227,7 @@ func (b Browser) setHours(tab context.Context, target hourTarget, hours string) 
 
 	saved := costpointPageScript(b.origin, "false", timesheetElements+timesheetSaveControl+`
 		if (dialog()) return 'dialog';
-		return !busy() && !canSave ? 'finished' : false;
+		return cleanSheet() ? 'finished' : false;
 	`)
 	result, err := chromedp.Run(ctx, chromedp.Poll[string](saved))
 	if err != nil {
