@@ -23,7 +23,16 @@ const timesheetElements = `
 	const status = app?.querySelector('[id="S_STATUS_CD"]');
 	const busy = () => window.RequestBroker?.isBusy?.() ||
 		window.MasterClient?.isClientEnabled?.() === false;
-	const dialog = () => (window.MP?.openModalDialogs?.length ?? 0) > 0;
+	const dialog = () => (window.MP?.openModalDialogs?.length ?? 0) > 0 ||
+		[...document.querySelectorAll('dialog[open]')].some(visible);
+	const dismissRegistrationPrompt = () => {
+		const prompt = document.querySelector('dialog#pDlg[open]');
+		const later = prompt?.querySelector('button#pdlgNo');
+		if (!visible(later) || later.disabled || later.innerText.trim() !== 'Maybe later' ||
+			!prompt.innerText.includes('register Costpoint as an application on this computer.')) return false;
+		later.click();
+		return true;
+	};
 `
 
 // Costpoint omits hidden headers but retains their cells. The tableLabel index
@@ -113,12 +122,14 @@ func (b Browser) hourScript(target hourTarget, otherwise, action string) string 
 
 func (b Browser) readHourCell(ctx context.Context, target hourTarget) (hourCell, error) {
 	read := b.hourScript(target, `{Problem: "the Costpoint timesheet moved to another site"}`, timesheetSaveControl+`
+		if (dismissRegistrationPrompt() || busy()) return false;
 		if (!state.Problem && !cleanSheet()) {
-			state.Problem = 'the Costpoint timesheet has unsaved changes or is not ready to read';
+			state.Problem = dialog() ? 'an open Costpoint dialog blocks the hour cell' :
+				'the Costpoint timesheet has unsaved changes or is not ready to read';
 		}
 		return state;
 	`)
-	cell, err := chromedp.Run(ctx, chromedp.Evaluate[hourCell](read))
+	cell, err := chromedp.Run(ctx, chromedp.Poll[hourCell](read))
 	if err != nil {
 		return hourCell{}, fmt.Errorf("read the Costpoint hour cell: %w", err)
 	}
@@ -166,24 +177,27 @@ func (b Browser) setHours(tab context.Context, target hourTarget, hours string) 
 	}
 
 	target.ChargeLine = cell.Charge
-	guard := `
-		if (state.Problem || !state.Editable || state.Status !== 'Open' || state.Period !== ` +
-		strconv.Quote(cell.Period) + ` || state.ID !== ` + strconv.Quote(cell.ID) + ` ||
-		Object.keys(state.Charge).some(key => state.Charge[key] !== target[key])) return false;
+	match := `
+		const sameCell = !state.Problem && state.Editable && state.Status === 'Open' && state.Period === ` +
+		strconv.Quote(cell.Period) + ` && state.ID === ` + strconv.Quote(cell.ID) + ` &&
+		Object.keys(state.Charge).every(key => state.Charge[key] === target[key]);
 	`
-	focus := b.hourScript(target, "false", guard+timesheetSaveControl+`
-		if (!cleanSheet() || state.Hours !== `+strconv.Quote(cell.Hours)+`) return false;
+	focus := b.hourScript(target, `'the Costpoint timesheet moved to another site'`, match+timesheetSaveControl+`
+		if (dismissRegistrationPrompt() || busy()) return false;
+		if (dialog()) return 'an open Costpoint dialog blocks the hour cell';
+		if (!sameCell || state.Hours !== `+strconv.Quote(cell.Hours)+`) return 'the Costpoint hour cell changed';
+		if (!cleanSheet()) return 'the Costpoint timesheet has unsaved changes or is not ready to edit';
 		field.scrollIntoView({block: 'nearest', inline: 'nearest'});
 		field.focus();
 		field.select();
-		return document.activeElement === field;
+		return document.activeElement === field ? 'focused' : 'Costpoint did not focus the hour cell';
 	`)
-	ok, err := chromedp.Run(ctx, chromedp.Evaluate[bool](focus))
+	focused, err := chromedp.Run(ctx, chromedp.Poll[string](focus))
 	if err != nil {
 		return hourCell{}, false, fmt.Errorf("focus the Costpoint hour cell: %w", err)
 	}
-	if !ok {
-		return hourCell{}, false, errors.New("the Costpoint hour cell changed or the timesheet already has unsaved changes")
+	if focused != "focused" {
+		return hourCell{}, false, errors.New(focused)
 	}
 
 	edit := chromedp.Func(func(ctx context.Context, tab *chromedp.Target) error {
@@ -194,8 +208,8 @@ func (b Browser) setHours(tab context.Context, target hourTarget, hours string) 
 		return hourCell{}, false, fmt.Errorf("enter Costpoint hours: %w", err)
 	}
 
-	submit := b.hourScript(target, "false", guard+timesheetSaveControl+`
-		if (dialog() || busy() || !canSave || Number(state.Hours) !== `+hours+`) return false;
+	submit := b.hourScript(target, "false", match+timesheetSaveControl+`
+		if (!sameCell || dialog() || busy() || !canSave || Number(state.Hours) !== `+hours+`) return false;
 		save.click();
 		return true;
 	`)

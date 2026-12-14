@@ -141,6 +141,7 @@ func (b Browser) openTimesheet(tab context.Context) error {
 	defer cancel()
 
 	open := costpointPageScript(b.origin, "false", timesheetElements+`
+		if (dismissRegistrationPrompt()) return false;
 		if (visible(grid) && visible(period) && visible(status)) return true;
 		if (visible(app)) return false;
 		const ids = ['mi:-TC', 'mi:-TC:-TM', 'mi:-TC:-TM:-Timesheets', 'mi:-TC:-TM:-Timesheets:-TMMTIMESHEET'];
@@ -156,6 +157,7 @@ func (b Browser) openTimesheet(tab context.Context) error {
 	}
 
 	ready := costpointPageScript(b.origin, "false", timesheetElements+`
+		if (dismissRegistrationPrompt()) return false;
 		return !!(visible(grid) && visible(period) && visible(status) && period.value && status.innerText.trim() && !busy());
 	`)
 	if _, err := chromedp.Run(ctx, chromedp.Poll[bool](ready)); err != nil {

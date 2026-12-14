@@ -37,7 +37,7 @@ func (b Browser) openPeriodForDate(tab context.Context, date time.Time) error {
 	var lastPeriod string
 	for {
 		read := costpointPageScript(b.origin, "false", timesheetElements+timesheetColumns+timesheetSaveControl+`
-			if (!visible(grid) || !visible(period) || busy() || period.value === `+strconv.Quote(lastPeriod)+`) return false;
+			if (dismissRegistrationPrompt() || !visible(grid) || !visible(period) || busy() || period.value === `+strconv.Quote(lastPeriod)+`) return false;
 			if (!cleanSheet()) return {Problem: 'Costpoint timesheet has unsaved changes or an open dialog'};
 			const dates = dayColumns().map(day => day.date);
 			if (!dates.length) return false;
