@@ -343,8 +343,8 @@ func timeEntriesScript(action string) string {
 					Time: loggedTime, Hours: cell('Hours'), Customer: customer, Service: service, Notes: cell('Notes'),
 					CustomerColumnHidden: !hasCustomerColumn,
 					TimeOff: !!data?.isTimeOffEntry,
-					Minutes: Number.isInteger(entry.hours) && Number.isInteger(entry.minutes)
-						? entry.hours * 60 + entry.minutes : undefined
+					// Workforce reports total minutes, alongside the hours value used for display.
+					Minutes: Number.isInteger(entry.minutes) ? entry.minutes : undefined
 				}});
 			}
 			return entries;
