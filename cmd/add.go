@@ -74,7 +74,7 @@ func saveWorkforceEntry(ctx context.Context, cmd *cli.Command) (bool, error) {
 	}
 	cache.RecordLastCustomer(options.live.employer, draft.customer, time.Now())
 	fmt.Fprintf(cmd.Writer, "Saved %s for %s in Workforce.\n", formatEntryMinutes(values.Minutes), values.Date.Format(time.DateOnly))
-	if strings.TrimSpace(cfg.Costpoint.URL) != "" && matchesCostpointCustomer(cfg.Costpoint.WorkforceCustomer, draft.customer.Label) {
+	if strings.TrimSpace(cfg.Costpoint.URL) != "" && matchesCostpointCustomer(cfg.Costpoint.WorkforceCustomer, values.Customer) {
 		err := reconcileCostpointDate(ctx, cmd, values.Date, func(customer string, date time.Time) (int, error) {
 			stop := cliutil.StartProgress(cmd.Writer, "Reading the current Workforce total")
 			defer stop()

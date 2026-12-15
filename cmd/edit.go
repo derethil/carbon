@@ -104,7 +104,7 @@ func editWorkforceEntry(ctx context.Context, cmd *cli.Command) error {
 		if matched {
 			before = existing.Minutes
 		}
-		if matchesCostpointCustomer(customer, draft.customer.Label) {
+		if matchesCostpointCustomer(customer, values.Customer) {
 			after = values.Minutes
 		}
 		changes := []customerHoursChange{{date: date, before: before, after: after}}
