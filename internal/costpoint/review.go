@@ -175,45 +175,14 @@ func (r *TimesheetReview) Sign(sheet Timesheet, confirmDialog func(string) (bool
 	if err := r.refresh(); err != nil {
 		return false, err
 	}
-	ctx, cancel := context.WithTimeout(r.tab, 20*time.Second)
-	defer cancel()
-	start := r.script(`"Costpoint timesheet moved to another site"`, signControls+`
-		const current = readSheet();
-		if (typeof current === 'string') return current;
-		if (JSON.stringify(current) !== `+strconv.Quote(sheet.snapshot)+`) return 'the Costpoint timesheet changed after review';
-		const matches = [...app.querySelectorAll(buttons)].filter(button =>
-			enabled(button) && /^Sign(?: Timesheet)?$/i.test(signLabel(button)));
-		if (matches.length !== 1) return 'could not identify one enabled Sign control on the Costpoint timesheet';
-		matches[0].click();
-		return '';
-	`)
-	if problem, err := chromedp.Run(ctx, chromedp.Evaluate[string](start)); err != nil {
-		return false, fmt.Errorf("click Costpoint Sign: %w. Check the sheet before retrying", err)
-	} else if problem != "" {
-		return false, errors.New(problem)
-	}
-	followup := r.script(`{Problem: "Costpoint moved to another site during signing"}`, signControls+`
-		if (['Signed', 'Approved', 'Processed'].includes(status?.innerText.trim())) return {Done: true};
-		const dialogs = signDialogs();
-		if (!dialog() && !dialogs.length) return false;
-		if (dialogs.length !== 1) return {Problem: 'Costpoint displayed an unrecognized signing dialog'};
-		const confirmation = signatureConfirmation(dialogs[0]);
-		if (!confirmation) {
-			return {Problem: signMessage(dialogs[0]) || 'Costpoint displayed an unrecognized signing dialog'};
-		}
-		return {Message: confirmation.content};
-	`)
-	result, err := chromedp.Run(ctx, chromedp.Poll[struct {
-		Done             bool
-		Message, Problem string
-	}](followup))
+	result, err := r.requestSignature(sheet, confirmDialog)
 	if err != nil {
-		return false, fmt.Errorf("Costpoint did not confirm signing: %w. Check the sheet before retrying", err)
-	}
-	if result.Problem != "" {
-		return false, fmt.Errorf("Costpoint could not confirm signing: %s", result.Problem)
+		return false, err
 	}
 	if !result.Done {
+		if result.Message == "" {
+			return false, nil
+		}
 		confirmed, err := confirmDialog(result.Message)
 		if err != nil || !confirmed {
 			return false, err
@@ -236,6 +205,48 @@ func (r *TimesheetReview) Sign(sheet Timesheet, confirmDialog func(string) (bool
 		return false, errors.New("Costpoint shows a signed timesheet with hours or charge lines that differ from the review. Check the signed sheet in Costpoint")
 	}
 	return true, nil
+}
+
+type signatureResponse struct {
+	Done             bool
+	Message, Problem string
+}
+
+func (r *TimesheetReview) clickSign(ctx context.Context, sheet Timesheet) (signatureResponse, error) {
+	start := r.script(`"Costpoint timesheet moved to another site"`, signControls+`
+		const current = readSheet();
+		if (typeof current === 'string') return current;
+		if (JSON.stringify(current) !== `+strconv.Quote(sheet.snapshot)+`) return 'the Costpoint timesheet changed after review';
+		const matches = [...app.querySelectorAll(buttons)].filter(button =>
+			enabled(button) && /^Sign(?: Timesheet)?$/i.test(signLabel(button)));
+		if (matches.length !== 1) return 'could not identify one enabled Sign control on the Costpoint timesheet';
+		matches[0].click();
+		return '';
+	`)
+	if problem, err := chromedp.Run(ctx, chromedp.Evaluate[string](start)); err != nil {
+		return signatureResponse{}, fmt.Errorf("click Costpoint Sign: %w. Check the sheet before retrying", err)
+	} else if problem != "" {
+		return signatureResponse{}, errors.New(problem)
+	}
+	followup := r.script(`{Problem: "Costpoint moved to another site during signing"}`, signControls+`
+		if (['Signed', 'Approved', 'Processed'].includes(status?.innerText.trim())) return {Done: true};
+		const dialogs = signDialogs();
+		if (!dialog() && !dialogs.length) return false;
+		if (dialogs.length !== 1) return {Problem: 'Costpoint displayed an unrecognized signing dialog'};
+		const confirmation = signatureConfirmation(dialogs[0]);
+		if (!confirmation) {
+			return {Problem: signMessage(dialogs[0]) || 'Costpoint displayed an unrecognized signing dialog'};
+		}
+		return {Message: confirmation.content};
+	`)
+	result, err := chromedp.Run(ctx, chromedp.Poll[signatureResponse](followup))
+	if err != nil {
+		return signatureResponse{}, fmt.Errorf("Costpoint did not confirm signing: %w. Check the sheet before retrying", err)
+	}
+	if result.Problem != "" {
+		return signatureResponse{}, fmt.Errorf("Costpoint could not confirm signing: %s", result.Problem)
+	}
+	return result, nil
 }
 
 func matchesReviewedHours(reviewed, saved Timesheet) bool {
